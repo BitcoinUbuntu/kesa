@@ -555,7 +555,7 @@ class BlinkBackend(PaymentBackend):
         """Unknown outcome. NEVER resends. With the invoice's payment hash, asks
         the wallet about exactly that payment (``status``); without one, looks
         for an unrecorded send of this amount (exactly one match → SUCCESS)."""
-        log.warning("❓ Unknown outcome paying %s (%s) — checking wallet; will NOT resend",
+        log.warning("❓ Unknown outcome paying %s (%s) – checking wallet; will NOT resend",
                     address, reason)
 
         if not self.reconcile:

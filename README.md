@@ -335,20 +335,20 @@ Kesa only moves money *from* your wallet, so create the key with the **least
 privilege that still works**, and lean on Blink's own server-side controls as a
 backstop Kesa itself cannot provide.
 
-**Scopes** — tick only:
+**Scopes** – tick only:
 
 | Scope | Kesa needs it? | Why |
 |-------|----------------|-----|
 | **Read** | ✅ | balance precheck + the wallet-history reconcile |
 | **Write** | ✅ | the Lightning payment send |
-| **Receive** | ❌ | Kesa never receives — a payout key should not be able to |
+| **Receive** | ❌ | Kesa never receives – a payout key should not be able to |
 
-**Spending limits** (set them — Blink enforces these regardless of the client):
+**Spending limits** (set them – Blink enforces these regardless of the client):
 
 - **Daily** ≈ your largest expected batch total + routing fees + ~20% headroom.
   High enough that one real batch (plus a retry run) clears, low enough that a bug
   or a leaked key can't drain the wallet. If a send ever exceeds a limit, Blink
-  rejects it as a definite `FAILURE` (nothing moved — safe to resend after the
+  rejects it as a definite `FAILURE` (nothing moved – safe to resend after the
   window resets), but it stalls the batch, so size with headroom.
 - **Weekly / Monthly** ≈ your payout cadence sized up (weekly batches → weekly ≈
   2× a batch; monthly ≈ a month of batches + margin).
@@ -373,7 +373,7 @@ people on one provider? See [Big payouts](#big-payouts-be-kind-to-providers).
 
 - **Fund a dedicated payout wallet to roughly the batch amount.** Kesa pays only
   from this one wallet, so a lightly-funded wallet is the hardest cap on the blast
-  radius — stronger than any API limit.
+  radius – stronger than any API limit.
 - **Use a short-lived key.** Create it for a run and revoke it after, or set an
   expiry matching your payout cadence.
 
