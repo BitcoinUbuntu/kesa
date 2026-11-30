@@ -32,8 +32,10 @@ Outcomes (the rules that do not bend):
 
 A ``pay_invoice`` request is published once. If the relay drops while Kesa
 waits, Kesa reconnects and listens again for the reply to THAT request; it
-never publishes another. Each request carries an ``expiration`` tag, so a relay
-that delivers it late can't have it paid much later, and Kesa refuses to send
+never publishes another. (Before the publish, a connection the relay closed
+while it sat idle is replaced by a fresh one: nothing has gone out yet.) Each
+request carries an ``expiration`` tag, so a relay that delivers it late can't
+have it paid much later, and Kesa refuses to send
 while this computer's clock is far from the wallet's. Replies are matched to
 the request by its id (the ``e`` tag), signed by the wallet's key, and read
 once: a duplicate or a stale reply is ignored.
@@ -206,6 +208,17 @@ class NwcBackend(PaymentBackend):
         self._monotonic = getattr(clock, "monotonic", time.monotonic)
         self._sleep = getattr(clock, "sleep", time.sleep)
         self._relay = None
+        # A connection left idle this long (seconds) is replaced before its
+        # next use. Between requests nothing reads the socket, so the relay's
+        # pings go unanswered and it closes the connection without Kesa
+        # noticing until then (relay.coinos.io: after 75-90 s, measured 1 Dec
+        # 2026; other relays and proxies may be quicker).
+        self.idle_reopen = 45.0
+        # The first subscription on a reused connection: a live relay
+        # confirms in well under a second, so a silent (half-open) one is
+        # given up on quickly and the request goes out on a fresh connection.
+        self.reused_subscribe_timeout = 3.0
+        self._idle_since = 0.0
         self._lock = threading.RLock()
         self._ck: Optional[bytes] = None
         self._ready = False
@@ -265,6 +278,36 @@ class NwcBackend(PaymentBackend):
         self._relay = relay
         return relay
 
+    def _open_subscribed(self, sub: str, filt: dict):
+        """The relay connection with ``sub`` confirmed on it: (relay, the
+        events it sent first). Nothing is published here.
+
+        A relay closes a connection that sits idle (relay.coinos.io did
+        within the 2-minute wait between payments of a long run), and Kesa
+        only learns of it on its next use. So a connection idle longer than
+        ``idle_reopen`` is replaced before use, and if a REUSED connection
+        still fails here it is dropped and this is tried once more on a fresh
+        one. Both happen before anything is published, so neither can send a
+        request twice. Raises what the fresh connection raised (RelayError
+        or another error); the caller treats it as "not sent"."""
+        reused = self._relay is not None and not getattr(self._relay, "closed", False)
+        if reused and self._monotonic() - self._idle_since > self.idle_reopen:
+            self._drop()
+            reused = False
+        if reused:
+            try:
+                relay = self._relay
+                return relay, self._subscribe(relay, sub, filt,
+                                              timeout=self.reused_subscribe_timeout)
+            except RelayError as exc:
+                self._drop()
+                # RelayError messages are Kesa's own words (a relay's reason
+                # is cleaned and cut short): never a secret.
+                log.info("The relay connection had gone stale (%s); opening a fresh one.",
+                         str(exc).rstrip("."))
+        relay = self._open()
+        return relay, self._subscribe(relay, sub, filt)
+
     def _drop(self) -> None:
         relay, self._relay = self._relay, None
         if relay is not None:
@@ -306,11 +349,11 @@ class NwcBackend(PaymentBackend):
         return sign_event(self.conn.secret, KIND_REQUEST, tags, content, now)
 
     # -- relay exchange ----------------------------------------------------
-    def _subscribe(self, relay, sub: str, filt: dict) -> list:
+    def _subscribe(self, relay, sub: str, filt: dict, timeout: Optional[float] = None) -> list:
         """REQ, then wait for the relay's EOSE. Returns the events it sent first.
         Raises RelayError when it can't be confirmed (nothing published yet)."""
         relay.send(["REQ", sub, filt])
-        deadline = self._monotonic() + self.subscribe_timeout
+        deadline = self._monotonic() + (self.subscribe_timeout if timeout is None else timeout)
         early = []
         while True:
             left = deadline - self._monotonic()
@@ -330,6 +373,7 @@ class NwcBackend(PaymentBackend):
                     early.append(msg[2])
 
     def _unsubscribe(self, sub: str) -> None:
+        self._idle_since = self._monotonic()  # the connection sits idle from here
         relay = self._relay
         if relay is not None and not getattr(relay, "closed", False):
             try:
@@ -399,16 +443,17 @@ class NwcBackend(PaymentBackend):
         rid = event["id"]
         sub = "kesa-" + rid[:16]
         filt = {"kinds": [KIND_RESPONSE], "authors": [self.conn.wallet_pubkey], "#e": [rid]}
-        deadline = self._monotonic() + timeout
         try:
-            relay = self._open()
-            early = self._subscribe(relay, sub, filt)
+            relay, early = self._open_subscribed(sub, filt)
         except RelayError as exc:
             self._drop()
             return _Reply("not_sent", detail=str(exc).rstrip("."))
         except Exception as exc:
             self._drop()
             return _Reply("not_sent", detail=f"the relay connection failed ({type(exc).__name__})")
+        # The wait for the answer starts once the relay is listening for it:
+        # the steps before have their own time limits.
+        deadline = self._monotonic() + timeout
         try:
             relay.send(["EVENT", event])
         except Exception:
@@ -527,12 +572,11 @@ class NwcBackend(PaymentBackend):
     # -- connecting --------------------------------------------------------
     def _fetch_info(self) -> Optional[dict]:
         """The wallet's info event (kind 13194), or None when the relay has none."""
-        relay = self._open()
         sub = "kesa-info"
         try:
-            events = self._subscribe(relay, sub, {"kinds": [KIND_INFO],
-                                                  "authors": [self.conn.wallet_pubkey],
-                                                  "limit": 1})
+            _relay, events = self._open_subscribed(sub, {"kinds": [KIND_INFO],
+                                                         "authors": [self.conn.wallet_pubkey],
+                                                         "limit": 1})
         finally:
             self._unsubscribe(sub)
         good = [e for e in events if verify_event(e) and e["pubkey"] == self.conn.wallet_pubkey

@@ -296,6 +296,13 @@ class FakeRelay:
     deliver_late:      extra seconds before a reply reaches subscribers
     redeliver_request: the relay hands the wallet each request twice
     fail_publish_write: the EVENT write raises (it may have gone out)
+    idle_close:        seconds after which the relay closes a connection that
+                       sat idle. The client only finds out on its next use: its
+                       write still "succeeds" (and is lost), its next read
+                       raises "The relay closed the connection."
+    idle_silent:       with idle_close, the connection goes half-open instead:
+                       writes are lost and reads hear nothing (no close, no
+                       error) until their timeout passes.
     """
 
     def __init__(self, clock: FakeClock, wallet: FakeWallet):
@@ -313,6 +320,9 @@ class FakeRelay:
         self.redeliver_request = False
         self.repeat_delay: Optional[float] = None
         self.fail_publish_write = False
+        self.idle_close: Optional[float] = None
+        self.idle_closed = 0                          # connections it closed for idling
+        self.idle_silent = False
         self.extra_events: List[dict] = []            # sent to every new subscription
         # Hostile relay: functions(request_event) -> items pushed to every
         # subscription before the wallet's reply (forged events, junk ...).
@@ -386,15 +396,31 @@ class FakeConnection:
         self.closed = True
         self.queue: List[list] = []
         self.subs: Dict[str, dict] = {}
+        self.sent: List[list] = []                    # every message the client wrote
+        self.gone = False                             # the relay closed it (idle)
+        self.closed_by_client = False
+        self.last_used = relay.clock.m
 
     def open(self) -> None:
         if self.relay.down:
             raise RelayError("Couldn't connect to the relay (fake).")
         self.closed = False
+        self.last_used = self.relay.clock.m
 
     def close(self) -> None:
         self.closed = True
+        self.closed_by_client = True
         self.subs = {}
+
+    def _idled_out(self) -> bool:
+        """True once the relay has closed this connection for sitting idle."""
+        r = self.relay
+        if (not self.gone and not self.closed and r.idle_close is not None
+                and r.clock.m - self.last_used > r.idle_close):
+            self.gone = True
+            self.subs, self.queue = {}, []
+            r.idle_closed += 1
+        return self.gone
 
     def offer(self, ev, force: bool = False) -> None:
         if self.closed:
@@ -406,6 +432,10 @@ class FakeConnection:
     def send(self, msg: list) -> None:
         if self.closed:
             raise RelayError("closed")
+        self.sent.append(msg)
+        if self._idled_out():
+            return                                    # written into a dead socket: lost
+        self.last_used = self.relay.clock.m
         r = self.relay
         if msg[0] == "REQ":
             sub, filt = msg[1], msg[2]
@@ -439,6 +469,19 @@ class FakeConnection:
                 self.queue = []
 
     def recv(self, timeout: float):
+        r = self.relay
+        if self._idled_out():
+            if r.idle_silent:                         # half-open: silence, then a timeout
+                r.clock.advance(timeout)
+                return None
+            self.closed = True
+            raise RelayError("The relay closed the connection.")
+        try:
+            return self._recv(timeout)
+        finally:
+            self.last_used = r.clock.m
+
+    def _recv(self, timeout: float):
         r = self.relay
         while True:
             if self.queue:
