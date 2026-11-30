@@ -6,8 +6,8 @@ and this backend pays that invoice with ``lnInvoicePaymentSend`` from the user's
 own Blink wallet. There is deliberately no Blink-specific "pay an address" call —
 ``lnAddressPaymentSend`` was dropped so Blink is treated like any other rail.
 
-The outcome classification and the wallet-history reconcile are ported from
-PoWBoT's production payment code, where the three-outcome rule was learned hard:
+The outcome classification and the wallet-history reconcile follow the
+three-outcome rule:
 
   * SUCCESS      — status SUCCESS with a tx id.
   * FAILURE      — status FAILURE *with an error message* (bad address, no route,
@@ -234,7 +234,7 @@ class BlinkBackend(PaymentBackend):
 
     def __init__(self, config, client: Optional[httpx.Client] = None):
         super().__init__(config, client)
-        # Tunables (env-overridable; tests set them directly). Defaults mirror PoWBoT.
+        # Tunables (env-overridable; tests set them directly).
         self.send_timeout = _env_float("KESA_SEND_TIMEOUT", 120.0)
         self.max_retries = _env_int("KESA_MAX_RETRIES", 3)
         self.retry_backoff = _env_float("KESA_RETRY_BACKOFF", 1.0)

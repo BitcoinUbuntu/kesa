@@ -431,9 +431,8 @@ set. Using it considerately is up to you.
   your wallet and passes it through the relay the string names.
 - **Never logs secrets.**
 
-These rules come from the production payment code of [PoWBoT](https://powbot.africa),
-Kesa's first user, where they were learned the hard way. More detail, and the known
-limits: [docs/security.md](https://github.com/BitcoinUbuntu/kesa/blob/main/docs/security.md).
+More detail, and the known limits:
+[docs/security.md](https://github.com/BitcoinUbuntu/kesa/blob/main/docs/security.md).
 
 ## Privacy: no data collection
 
