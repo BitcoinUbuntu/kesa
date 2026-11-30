@@ -236,7 +236,9 @@ def _open_tcp(host: str, port: int, timeout: float) -> socket.socket:
     infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     last: Optional[Exception] = None
     for family, kind, proto, _name, addr in infos:
-        left = deadline - time.monotonic()
+        # Never above the whole budget: on a coarse clock deadline - now can
+        # come out a hair over ``timeout`` (0.6000000000000227 for 0.6).
+        left = min(timeout, deadline - time.monotonic())
         if left <= 0:
             break
         sock = socket.socket(family, kind, proto)
