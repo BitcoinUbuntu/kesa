@@ -1,7 +1,7 @@
 <p>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/kesa-wordmark-reversed.svg">
-    <img src="docs/brand/kesa-wordmark.svg" alt="Kesa" height="44">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/BitcoinUbuntu/kesa/main/docs/brand/kesa-wordmark-reversed.png">
+    <img src="https://raw.githubusercontent.com/BitcoinUbuntu/kesa/main/docs/brand/kesa-wordmark.png" alt="Kesa" height="44">
   </picture>
 </p>
 
@@ -12,7 +12,6 @@ runs on your computer.
 
 *Kesa* is from Igbo *késà*, "to share out widely". Say it KEH-sa.
 
-> [!WARNING]
 > **Early alpha (v0.1.0): use with caution.** Kesa moves real money, and a Lightning
 > payment can't be reversed. Start with small amounts and check your wallet after each
 > run. Kesa is provided "as is", without warranty of any kind, under the
@@ -136,13 +135,12 @@ already include.
 
 ### Mac, Linux (and Windows without the installer): with pip
 
-You need Python 3.11 or newer. Kesa isn't on PyPI yet, so install it from GitHub, in a
-virtual environment:
+You need Python 3.11 or newer. Install Kesa in a virtual environment:
 
 ```bash
 python3 -m venv kesa-env           # Windows: py -m venv kesa-env
 . kesa-env/bin/activate            # Windows: kesa-env\Scripts\activate
-pip install "git+https://github.com/BitcoinUbuntu/kesa"
+pip install kesa
 ```
 
 Then make a folder for Kesa and start the app from it. Kesa keeps its settings, encrypted
@@ -157,7 +155,6 @@ The link carries a secret made for this launch: only someone with it can use the
 keep it to yourself. Each start makes a new one. Best: open it in a private window used
 only for Kesa (see [docs/security.md](https://github.com/BitcoinUbuntu/kesa/blob/main/docs/security.md), Known limits).
 
-> [!IMPORTANT]
 > **In a browser, extensions can read what you type on a page**: your API key once, and
 > your password each time you send. Use a browser profile without extensions, or a private
 > window (most browsers turn extensions off there), and don't let the browser save the
@@ -166,7 +163,7 @@ only for Kesa (see [docs/security.md](https://github.com/BitcoinUbuntu/kesa/blob
 `kesa serve` only listens on your own computer (127.0.0.1), never on the network.
 
 `kesa app` is the same app in its own window. Install it with
-`pip install "kesa[app] @ git+https://github.com/BitcoinUbuntu/kesa"`. On Linux it also
+`pip install "kesa[app]"`. On Linux it also
 needs GTK, which pip can't install. On Ubuntu or Mint, first run
 
 ```bash

@@ -3,7 +3,7 @@
 All notable changes to Kesa. Versions follow [semantic versioning](https://semver.org/);
 while Kesa is in alpha (0.x), any release may change how things work.
 
-## 0.1.0 (alpha) – unreleased
+## 0.1.0 (alpha) – 2026-11-30
 
 The first public release.
 
