@@ -75,7 +75,7 @@ def _multipart(csv_text: str, filename: str = "payouts.csv"):
 
 
 def _get(url):
-    with urllib.request.urlopen(url, timeout=5) as r:
+    with urllib.request.urlopen(url, timeout=60) as r:
         return r.status, r.read().decode("utf-8")
 
 
@@ -94,7 +94,7 @@ def _post_form(url, fields, token=None):
     req = urllib.request.Request(
         url, data=data,
         headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
-    with urllib.request.urlopen(req, timeout=5) as r:
+    with urllib.request.urlopen(req, timeout=60) as r:
         return r.status, r.read().decode("utf-8"), r.headers
 
 
@@ -391,7 +391,7 @@ def test_server_has_only_the_guarded_send_route_after_g2(app_server):
         req = urllib.request.Request(
             app_server + path, data=(b"" if method == "POST" else None), method=method)
         try:
-            urllib.request.urlopen(req, timeout=5)
+            urllib.request.urlopen(req, timeout=60)
             served = True
         except urllib.error.HTTPError as exc:
             served = False
@@ -405,7 +405,7 @@ def test_server_has_only_the_guarded_send_route_after_g2(app_server):
         app_server + "/send", data=body,
         headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
     try:
-        urllib.request.urlopen(req, timeout=5)
+        urllib.request.urlopen(req, timeout=60)
         code = 200
     except urllib.error.HTTPError as exc:
         code = exc.code

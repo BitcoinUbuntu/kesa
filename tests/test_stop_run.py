@@ -346,7 +346,7 @@ def app(tmp_path):
 
 
 def _get(url):
-    with urllib.request.urlopen(url, timeout=5) as r:
+    with urllib.request.urlopen(url, timeout=60) as r:
         return r.read().decode("utf-8")
 
 
@@ -357,7 +357,7 @@ def _post_stop(base, token, run=None):
     body = urllib.parse.urlencode({"csrf_token": token, "run": run}).encode()
     req = urllib.request.Request(base + "/stop", data=body, method="POST",
                                  headers={"Content-Type": "application/x-www-form-urlencoded"})
-    with urllib.request.urlopen(req, timeout=5) as r:
+    with urllib.request.urlopen(req, timeout=60) as r:
         return r.status, r.read().decode("utf-8")
 
 

@@ -130,7 +130,7 @@ def test_over_the_server_it_needs_the_session_token(tmp_path):
     t.start()
     try:
         base = f"http://{HOST}:{port}"
-        with urllib.request.urlopen(base + "/", timeout=5) as r:
+        with urllib.request.urlopen(base + "/", timeout=60) as r:
             token = re.search(r'name="csrf-token" content="([^"]+)"',
                               r.read().decode("utf-8")).group(1)
         body = json.dumps({"current_password": _OLD, "password": _NEW,
@@ -141,7 +141,7 @@ def test_over_the_server_it_needs_the_session_token(tmp_path):
                                          headers={"Content-Type": "application/json",
                                                   **headers}, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=5) as r:
+                with urllib.request.urlopen(req, timeout=60) as r:
                     return r.status, json.loads(r.read().decode("utf-8"))
             except urllib.error.HTTPError as e:
                 with e:

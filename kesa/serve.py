@@ -1843,9 +1843,13 @@ def _esc(s) -> str:
     return html.escape(str(s if s is not None else ""))
 
 
+# Outside the f-strings: Python 3.11 allows no backslash inside {...}.
+_ON_CLASS = ' class="on"'
+
+
 def _nav(active: str) -> str:
     items = "".join(
-        f'<a href="{href}"{" class=\"on\"" if key == active else ""}>{_esc(label)}</a>'
+        f'<a href="{href}"{_ON_CLASS if key == active else ""}>{_esc(label)}</a>'
         for href, label, key in _NAV
     )
     return f'<nav class="nav">{items}</nav>'
@@ -2922,7 +2926,7 @@ def render_docs_page(topic: str, prefs: Dict[str, object]) -> str:
     if topic not in _DOC_TOPICS:
         topic = "about"
     sidenav = "".join(
-        f'<a href="/docs/{slug}"{" class=\"on\"" if slug == topic else ""}>'
+        f'<a href="/docs/{slug}"{_ON_CLASS if slug == topic else ""}>'
         f'{_esc(_DOC_TITLES[slug])}</a>'
         for slug in _DOC_TOPICS)
     content = _DOC_BODIES[topic]()

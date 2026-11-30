@@ -106,6 +106,10 @@ def _esc(s) -> str:
     return html.escape(str(s if s is not None else ""))
 
 
+# Outside the f-string that uses it: Python 3.11 allows no backslash inside {...}.
+_DASH_HTML = "<span class='dash'>–</span>"
+
+
 def short_note(error: str) -> str:
     """A results-file note as the report shows it: the latest step only. The
     file keeps the whole trail ("paid per Blink … (was unknown: …)"); a reader
@@ -584,7 +588,7 @@ def render_report(records: List[ResultRecord], *, input_name: str, live: bool,
             f'<td class="addr">{who}<div class="a" title="{_esc(r.row.address)}">{_addr_html(r.row.address)}</div>'
             f'{note_html}</td>'
             f'<td class="r fee">{fee}</td>'
-            f'<td class="tx">{_esc(tx) or "<span class=\'dash\'>–</span>"}</td></tr>')
+            f'<td class="tx">{_esc(tx) or _DASH_HTML}</td></tr>')
 
     refused_html = "".join(f'<div class="refused">{line}</div>'
                            for line in refused_notes(records))

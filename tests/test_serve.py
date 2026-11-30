@@ -169,7 +169,7 @@ def running_server(tmp_path):
 
 
 def _get(url):
-    with urllib.request.urlopen(url, timeout=5) as r:
+    with urllib.request.urlopen(url, timeout=60) as r:
         return r.status, r.read().decode("utf-8")
 
 
@@ -211,7 +211,7 @@ def test_server_upload_roundtrip(running_server):
     ctype, body = _multipart(_VALID_CSV, token=token)
     req = urllib.request.Request(running_server + "/upload", data=body,
                                  headers={"Content-Type": ctype}, method="POST")
-    with urllib.request.urlopen(req, timeout=5) as r:
+    with urllib.request.urlopen(req, timeout=60) as r:
         page = r.read().decode("utf-8")
         assert r.status == 200
     assert "<h1>Review and send</h1>" in page
@@ -231,7 +231,7 @@ def test_only_send_route_is_guarded_post_send(running_server):
                                      data=(b"" if method == "POST" else None),
                                      method=method)
         try:
-            urllib.request.urlopen(req, timeout=5)
+            urllib.request.urlopen(req, timeout=60)
             served = True
         except urllib.error.HTTPError as exc:
             served = False
@@ -247,7 +247,7 @@ def test_only_send_route_is_guarded_post_send(running_server):
         running_server + "/send", data=body,
         headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
     try:
-        urllib.request.urlopen(req, timeout=5)
+        urllib.request.urlopen(req, timeout=60)
         served = True
         code = 200
     except urllib.error.HTTPError as exc:
@@ -572,7 +572,7 @@ def test_api_setup_roundtrip_over_server(tmp_path, monkeypatch):
                                      headers={"Content-Type": "application/json",
                                               "X-Kesa-Token": token},
                                      method="POST")
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             res = json.loads(r.read().decode("utf-8"))
         assert res["ok"] is True
         assert isinstance(res["balance"], int)

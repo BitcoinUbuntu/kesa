@@ -85,14 +85,14 @@ class FakeWebview:
 
 
 def _get(url):
-    with urllib.request.urlopen(url, timeout=5) as r:
+    with urllib.request.urlopen(url, timeout=60) as r:
         return r.status, r.read().decode("utf-8", "replace")
 
 
 def _post(url, data=b"x=1", headers=None):
     req = urllib.request.Request(url, data=data, method="POST", headers=headers or {})
     try:
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             return r.status
     except urllib.error.HTTPError as exc:
         return exc.code

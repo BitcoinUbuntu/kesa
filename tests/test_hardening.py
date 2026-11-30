@@ -50,7 +50,7 @@ def _base(app):
 
 def _get(url, headers=None):
     req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=5) as r:
+    with urllib.request.urlopen(req, timeout=60) as r:
         return r.status, r.read().decode("utf-8"), r.headers
 
 
@@ -98,7 +98,7 @@ def test_form_post_without_token_is_rejected(app):
         base + "/review", data=data,
         headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
     with pytest.raises(urllib.error.HTTPError) as exc:
-        urllib.request.urlopen(req, timeout=5)
+        urllib.request.urlopen(req, timeout=60)
     exc.value.close()       # never left for the garbage collector to close later
     assert exc.value.code == 403
 
@@ -111,7 +111,7 @@ def test_form_post_with_wrong_token_is_rejected(app):
         base + "/review", data=data,
         headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
     with pytest.raises(urllib.error.HTTPError) as exc:
-        urllib.request.urlopen(req, timeout=5)
+        urllib.request.urlopen(req, timeout=60)
     exc.value.close()       # never left for the garbage collector to close later
     assert exc.value.code == 403
 
@@ -124,7 +124,7 @@ def test_form_post_with_valid_token_is_accepted(app):
     req = urllib.request.Request(
         base + "/review", data=data,
         headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
-    with urllib.request.urlopen(req, timeout=5) as r:
+    with urllib.request.urlopen(req, timeout=60) as r:
         assert r.status == 200
         assert "71 sats" in r.read().decode("utf-8")   # 21 + 50
 
@@ -137,7 +137,7 @@ def test_json_post_without_token_header_is_rejected(app):
         headers={"Content-Type": "application/json"}, method="POST")
     # No X-Kesa-Token header -> 403 (as JSON).
     with pytest.raises(urllib.error.HTTPError) as exc:
-        urllib.request.urlopen(req, timeout=5)
+        urllib.request.urlopen(req, timeout=60)
     exc.value.close()       # never left for the garbage collector to close later
     assert exc.value.code == 403
 
@@ -280,7 +280,7 @@ def test_static_assets_are_served(app):
 def _get_bytes(app, path):
     req = urllib.request.Request(_base(app) + path)
     try:
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, r.read(), r.headers
     except urllib.error.HTTPError as exc:
         return exc.code, b"", exc.headers

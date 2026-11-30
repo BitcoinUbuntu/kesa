@@ -749,7 +749,7 @@ def test_the_app_report_during_a_rows_lookup(tmp_path):
     th.start()
 
     def get():
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/report", timeout=5) as r:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/report", timeout=60) as r:
             return r.read().decode("utf-8")
 
     rows = _payout(tmp_path, ["a@blink.sv", "b@blink.sv", "c@blink.sv"])

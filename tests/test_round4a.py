@@ -335,7 +335,7 @@ class _Client:
         self.token = re.search(r'name="csrf-token" content="([^"]+)"', page).group(1)
 
     def get(self, path):
-        with urllib.request.urlopen(self.base + path, timeout=5) as r:
+        with urllib.request.urlopen(self.base + path, timeout=60) as r:
             return r.read().decode("utf-8")
 
     def post(self, path, form):
@@ -345,7 +345,7 @@ class _Client:
         req = urllib.request.Request(self.base + path, data=body, method="POST",
                                      headers={"Content-Type":
                                               "application/x-www-form-urlencoded"})
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             return r.geturl(), r.read().decode("utf-8")
 
     def close(self):

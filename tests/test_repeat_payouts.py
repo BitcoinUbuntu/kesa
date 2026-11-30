@@ -764,9 +764,14 @@ def app(tmp_path, monkeypatch):
         t.join(timeout=5)
 
 
+# Generous: a synchronous /send unlocks the key (argon2id, 64 MiB) and runs the whole
+# payout before it answers, which took over 5 s on GitHub's Windows runner.
+_HTTP_TIMEOUT = 60
+
+
 def _get(url):
     try:
-        with urllib.request.urlopen(url, timeout=5) as r:
+        with urllib.request.urlopen(url, timeout=_HTTP_TIMEOUT) as r:
             return r.status, r.read().decode("utf-8"), dict(r.headers)
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read().decode("utf-8"), dict(exc.headers)
@@ -777,7 +782,7 @@ def _post(url, fields, token):
     req = urllib.request.Request(url, data=data, method="POST", headers={
         "Content-Type": "application/x-www-form-urlencoded"})
     try:
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT) as r:
             return r.status, r.read().decode("utf-8"), dict(r.headers)
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read().decode("utf-8"), dict(exc.headers)

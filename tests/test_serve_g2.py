@@ -484,7 +484,7 @@ def test_second_send_is_refused_while_a_run_is_in_flight(tmp_path):
 # 10. POST /send over a real loopback server: guards + a full happy path.      #
 # --------------------------------------------------------------------------- #
 def _get(url):
-    with urllib.request.urlopen(url, timeout=5) as r:
+    with urllib.request.urlopen(url, timeout=60) as r:
         return r.status, r.read().decode("utf-8")
 
 
@@ -557,7 +557,7 @@ def test_send_without_token_is_rejected(send_server):
         base + "/send", data=body,
         headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
     with pytest.raises(urllib.error.HTTPError) as exc:
-        urllib.request.urlopen(req, timeout=5)
+        urllib.request.urlopen(req, timeout=60)
     exc.value.close()       # never left for the garbage collector to close later
     assert exc.value.code == 403
 
@@ -612,7 +612,7 @@ def test_send_over_server_confirm_gate(send_server):
     req = urllib.request.Request(
         base + "/send", data=body,
         headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
-    with urllib.request.urlopen(req, timeout=5) as r:
+    with urllib.request.urlopen(req, timeout=60) as r:
         page = r.read().decode("utf-8")
     assert "Nothing was sent" in page
     assert not runs.results_path_for_payout(cfg, _PAYOUT).exists()
@@ -631,7 +631,7 @@ def test_full_send_flow_over_server(send_server):
         headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
     # The server runs the batch synchronously (injected RunManager), so by the
     # time urllib follows the 303 to /report the run is already complete.
-    with urllib.request.urlopen(req, timeout=5) as r:
+    with urllib.request.urlopen(req, timeout=60) as r:
         assert r.status == 200
 
     rp = runs.results_path_for_payout(cfg, _PAYOUT)
