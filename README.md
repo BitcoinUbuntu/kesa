@@ -25,8 +25,9 @@ runs on your computer.
   held payment with your wallet.
 - **Straight from your wallet.** Kesa runs on your computer and tells your wallet to pay
   each person. There's no sign-up and no Kesa server in between. What it does hold is
-  your wallet's key or connection string, and that **can spend**: cap what it can spend
-  (see [Wallets](#wallets)).
+  your wallet's key or connection string. Kesa never shares it: a Blink key is only ever
+  sent to Blink, and an NWC connection string never leaves your computer. It **can
+  spend**, though: cap what it can spend (see [Wallets](#wallets)).
 - **Nothing sent by accident.** Every payout is a dry run until you confirm it with your
   password. The balance is checked first.
 - **No payment sent twice.** Every payment is recorded before it is sent. If Kesa can't tell
