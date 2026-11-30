@@ -1,0 +1,65 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Secrets & config (NEVER commit credentials)
+.env
+*.env
+kesa.toml
+kesa.config.toml
+config.toml
+*.key
+# Encrypted API key at rest (ciphertext, but keep it out of git anyway)
+kesa.key.enc
+*.key.enc
+
+# Results CSVs can contain payout data – keep them out of git by default.
+# (Rename or move anything you deliberately want to keep.)
+*.results.csv
+results.csv
+
+# Live report HTML pages are rendered from the results and show sat values –
+# keep them out of git.
+*.report.html
+
+# The GUI's run files (results + reports) live in runs/ beside kesa.toml.
+runs/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+build/
+dist/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local test batches and a local folder for trying the app (keep out of git)
+test-payout.csv
+verify*.csv
+bulk-test*.csv
+kesa-demo*.csv
+dogfood/
+
+# The GUI's current payout draft (builder input + built payout CSV).
+drafts/
+
+# Cross-process lock files and unmerged run outcomes beside a results CSV.
+*.results.csv.lock
+*.unmerged.csv
+
+# Settings written by `kesa key set` go through a temp file first.
+kesa.toml.tmp
+
+# Local-only working notes and AI-assistant files (never published).
+CLAUDE.md
+notes/
+.claude/
+
+# Never commit logs (a TLS key log would hold session secrets).
+*.log

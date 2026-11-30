@@ -1,0 +1,53 @@
+name: Bug report
+description: Something in Kesa doesn't work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Never paste your API key, NWC connection string, wallet ID,
+        results files or real payment amounts here**: replace them with made-up values.
+        A security problem? Please report it privately instead (see SECURITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+  - type: dropdown
+    id: how
+    attributes:
+      label: How you run Kesa
+      options:
+        - Windows desktop app
+        - kesa serve (in a browser)
+        - Command line (kesa pay, ...)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Kesa version
+      description: Top right of the app, or `kesa --version`.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: "Windows 11 / macOS 15 / Ubuntu 24.04, Python 3.13"
+  - type: textarea
+    id: output
+    attributes:
+      label: Error message or output
+      description: Paste any error text (with secrets and amounts removed).
+      render: text

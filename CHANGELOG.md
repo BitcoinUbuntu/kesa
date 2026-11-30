@@ -1,0 +1,47 @@
+# Changelog
+
+All notable changes to Kesa. Versions follow [semantic versioning](https://semver.org/);
+while Kesa is in alpha (0.x), any release may change how things work.
+
+## 0.1.0 (alpha) – unreleased
+
+The first public release.
+
+- **Batch Lightning payouts from your own wallet.** A list of recipients in, each paid
+  individually from your wallet to any Lightning address (LUD-16), custodial or
+  self-custodial.
+- **Two kinds of wallet.** Any wallet that offers Nostr Wallet Connect (NIP-47), with a
+  connection string, or Blink, with an API key. Tested with small real-sats runs on Blink,
+  and on Coinos, Primal and Minibits over NWC. Over NWC a payment counts as paid only with
+  the wallet's proof (the invoice's preimage).
+- **The app** (`kesa serve`, in your browser on your own computer): connect a wallet;
+  build a payout by setting amounts or splitting a pot evenly or by shares; import a CSV;
+  review and send with a tick and your password; follow it in a report that updates as
+  it goes; stop after the payment in progress and resume later. Drafts, a Runs page,
+  **Fix failed rows**, **Pay these people again**, and in-app docs.
+- **The Windows desktop app**: the same app in its own window, with an installer (per
+  user, no admin) that also puts the `kesa` command on your PATH. Not code-signed yet.
+- **The command line**: `kesa pay` (dry run by default, `--confirm` to send), `kesa split`,
+  `kesa key set` / `kesa key rotate`, `kesa resolve`, `kesa serve`, `kesa app`. Ctrl-C
+  stops a send after the payment in progress; a second Ctrl-C quits at once.
+- **No payment sent twice.** Every payment is recorded before it is sent. An unknown
+  outcome is held and never resent automatically: Kesa asks your wallet about that exact
+  payment, or waits for your answer once it is safe to give. A wallet's definite "failed"
+  counts once the invoice has expired and a day has passed; your "It didn't go out", when
+  the wallet can't confirm it, counts 30 days after the send. A held row can be given up.
+  An invoice already sent is never paid again, and a lock stops two runs of one payout.
+- **Your key encrypted at rest** (argon2id + Fernet) under a password: a Blink API key or
+  an NWC connection string, read from nowhere else. A Blink key is only ever sent to
+  Blink's API; an NWC connection string never leaves your computer. Change the password
+  in Settings or with `kesa key rotate`.
+- **Balance check** before sending, with a fee buffer (10 sats per payment plus 1% of the
+  total by default). With NWC, the connection's budget counts too when the wallet
+  reports it. Fees show as your wallet reports them, "–" when it reports none.
+- **Kind to providers.** Each address is looked up just before its payment; an optional
+  wait between payments; a recipient's provider that refuses 3 invoices in a row isn't
+  asked again that run; a run stops when the wallet refuses for balance, limits or the
+  key. The README's "Big payouts" section explains providers' limits.
+- **Payees' servers treated as hostile**: exactly the amount asked, public https servers
+  only, small answers within 20 seconds, and their text cleaned before it is shown.
+- **Awake while sending.** A live run asks the computer not to sleep (Windows; macOS with
+  `caffeinate`; Linux with `systemd-inhibit`). The screen may still turn off.

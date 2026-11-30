@@ -1,0 +1,21 @@
+name: Feature request
+description: An idea for making Kesa better.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you're trying to do
+      description: The payout job or problem, in your own words.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you imagine Kesa could do it.
+  - type: textarea
+    id: else
+    attributes:
+      label: Anything else
+      description: Other tools you use for this today, examples, screenshots.

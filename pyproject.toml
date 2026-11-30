@@ -1,0 +1,71 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kesa"
+# The version lives in kesa/__init__.py (__version__) - the app shows it.
+dynamic = ["version"]
+description = "Batch Lightning payouts from your own wallet: a list of recipients in, each one paid. Open source, runs on your computer."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Glenn" }]
+keywords = ["bitcoin", "lightning", "payouts", "batch", "blink"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Office/Business :: Financial",
+]
+dependencies = [
+    # httpx and httpcore (used directly for the payee connection), below their
+    # next major version; certifi for the TLS roots (no system overrides).
+    "httpx>=0.28,<1",
+    "httpcore>=1.0,<2",
+    "certifi",
+    # cryptography>=44 provides the argon2id KDF used by the keystore (no extra
+    # dependency such as argon2-cffi needed; cryptography is already required
+    # for Fernet). Older scrypt-format key files are still read for compat.
+    "cryptography>=44",
+    # The NWC relay connection: a sans-I/O websocket library (pure Python, from
+    # the h11 authors; h11 already comes with httpcore). Kesa owns the socket,
+    # so the TLS settings and time limits are its own. The Nostr crypto (BIP-340,
+    # ECDH, NIP-44/04) uses cryptography above: no other dependency.
+    "wsproto>=1.2,<2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+# The desktop window (kesa app / kesa-app): pywebview (WebView2 on Windows).
+app = ["pywebview>=5.0"]
+
+[project.scripts]
+kesa = "kesa.cli:main"
+
+[project.gui-scripts]
+# The app in its own window, without a console (needs the "app" extra).
+kesa-app = "kesa.desktop:main"
+
+[project.urls]
+Homepage = "https://github.com/BitcoinUbuntu/kesa"
+Issues = "https://github.com/BitcoinUbuntu/kesa/issues"
+Changelog = "https://github.com/BitcoinUbuntu/kesa/blob/main/CHANGELOG.md"
+
+[tool.setuptools.dynamic]
+version = { attr = "kesa.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["kesa*"]
+
+# Brand assets served by `kesa serve`: wordmark, favicon, IBM Plex (OFL) fonts;
+# kesa.ico is the desktop window's icon (packaging/make_icon.py makes it).
+[tool.setuptools.package-data]
+kesa = ["static/*.svg", "static/*.ico", "static/*.png", "static/fonts/*.woff2", "static/fonts/OFL.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["no_app_session: talk to the app without its launch secret"]

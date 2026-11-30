@@ -1,0 +1,4 @@
+name,address,amount_sats,memo,id
+Alice,alice@example.com,21,Grant payout,g-001
+Bob,bob@example.com,50,Bounty #42,g-002
+Carol,carol@example.com,100,Merchant reward,g-003
