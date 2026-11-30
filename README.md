@@ -1,8 +1,5 @@
 <p>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/BitcoinUbuntu/kesa/main/docs/brand/kesa-wordmark-reversed.png">
-    <img src="https://raw.githubusercontent.com/BitcoinUbuntu/kesa/main/docs/brand/kesa-wordmark.png" alt="Kesa" height="44">
-  </picture>
+  <img src="https://raw.githubusercontent.com/BitcoinUbuntu/kesa/main/docs/brand/kesa-lockup-dark.png" alt="Kesa" width="360">
 </p>
 
 **Pay many people over Lightning, from your own wallet.** Kesa takes a list of recipients
