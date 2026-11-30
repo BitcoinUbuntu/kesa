@@ -108,8 +108,9 @@ Don't:
 
 **Social avatar.** `kesa-avatar.png` (512 px) for GitHub, Nostr, X and the like.
 
-**GitHub social preview.** `kesa-social-preview.png`: the reversed wordmark and the README's
-first line on Console. Upload it under the repository's Settings, Social preview.
+**GitHub social preview.** `kesa-social-preview.png`: the reversed wordmark and the tagline,
+"Batch Lightning payouts from your own wallet.", on Console. Upload it under the
+repository's Settings, Social preview.
 
 **Desktop installer.** The installer uses `kesa-icon.ico` as its icon
 (`SetupIconFile` in `packaging/`) and the standard Inno Setup wizard, with no extra
