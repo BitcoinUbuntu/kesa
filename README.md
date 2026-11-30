@@ -33,7 +33,7 @@ runs on your computer.
   whether a payment went out (a timeout, a dropped connection), it holds that row and
   never resends it by itself. A stopped payout picks up where it left off.
 - **A record of everything.** Each payout keeps a results file (CSV) and a report of who
-  was paid, when, and the fee.
+  was paid, when, and the fee your wallet reported.
 
 Grants, bounties, community rewards, sats payroll, event prizes: anything where many
 people are paid at once.
