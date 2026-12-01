@@ -24,7 +24,10 @@ used; an NWC send also refuses while an environment variable holds one.
   wait_seconds     (KESA_WAIT_SECONDS)  seconds to wait before each payment after
                                            the first; default 0
   key_file         (KESA_KEY_FILE)    path to the encrypted key file; default
-                                      kesa.key.enc beside the config file
+                                      kesa.key.enc beside the config file. A
+                                      relative path in the file is read from
+                                      the file's folder. The app reads this one
+                                      variable too.
 The app's Settings and ``kesa key set`` write it; nobody needs to edit it by hand.
 """
 
@@ -359,15 +362,44 @@ def dump_settings(values: dict) -> str:
 
 
 def configured_key_file(flat: dict, config_path=None) -> Path:
-    """Where the encrypted key file is for these settings: KESA_KEY_FILE, else
-    the file's ``key_file``, else kesa.key.enc beside the config (or here)."""
+    r"""Where the encrypted key file is for these settings: KESA_KEY_FILE, else
+    the file's ``key_file``, else kesa.key.enc beside the config (or here).
+
+    The one rule for every command and the app, so a send never unlocks a
+    different file from the one Settings changes. A relative ``key_file`` in
+    the file is read from that file's folder (the app's current folder could be
+    anywhere); a relative KESA_KEY_FILE from the current folder.
+
+    Raises ConfigError for a ``key_file`` setting that names a network or device
+    path (``\\server\share``, ``//server/share``, ``\\?\...``): a kesa.toml
+    from a folder you were sent must never make Kesa reach out to another
+    machine (on Windows, just looking would hand it your login hash) or keep
+    your key there."""
     from .keystore import DEFAULT_KEY_FILENAME
-    key_file = os.getenv("KESA_KEY_FILE") or flat.get("key_file")
-    if key_file:
-        return Path(str(key_file))
-    if config_path:
-        return Path(config_path).resolve().parent / DEFAULT_KEY_FILENAME
-    return Path.cwd() / DEFAULT_KEY_FILENAME
+    base = Path(config_path).resolve().parent if config_path else Path.cwd()
+    env = os.getenv("KESA_KEY_FILE")
+    if env:
+        return Path(env)
+    setting = flat.get("key_file")
+    if setting:
+        text = str(setting)
+        where = f" in {config_path}" if config_path else ""
+        if "\x00" in text:
+            raise ConfigError(f"key_file{where} has a character a path can't have")
+        if len(text) >= 2 and text[0] in "\\/" and text[1] in "\\/":
+            raise ConfigError(f"key_file{where} points to another computer or a device "
+                              f"({text}): keep the key file on this computer")
+        # An absolute setting stays as it is; "a/../b" is shown as "b".
+        return Path(os.path.normpath(base / text))
+    return base / DEFAULT_KEY_FILENAME
+
+
+def settings_key_file(config_path) -> Path:
+    """configured_key_file for the settings file at ``config_path``. Raises
+    ConfigError when that file exists but can't be read: its ``key_file`` is
+    never guessed past."""
+    return configured_key_file(flatten_settings(load_settings_file(config_path)),
+                               str(config_path))
 
 
 def load_config(config_path: Optional[str] = None,

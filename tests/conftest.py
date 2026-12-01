@@ -70,6 +70,8 @@ def _no_real_app_folder(tmp_path_factory, monkeypatch):
     home = tmp_path_factory.mktemp("appdata")
     monkeypatch.setenv("APPDATA", str(home / "Roaming"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "xdg"))
+    # Nor a developer's own key file: every command and the app follow it.
+    monkeypatch.delenv("KESA_KEY_FILE", raising=False)
     if sys.platform == "darwin":            # ~/Library/Application Support/Kesa
         monkeypatch.setenv("HOME", str(home / "home"))
 

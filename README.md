@@ -327,10 +327,11 @@ the file.
 | `fee_percent` | `KESA_FEE_PERCENT` | fee buffer: % of the total sent, decimals allowed (default 1) |
 | `fee_buffer` | `KESA_FEE_BUFFER` | a flat fee buffer instead of the two above (`--fee-buffer N` too); in the file only when neither is set |
 | `wait_seconds` | `KESA_WAIT_SECONDS` | seconds to wait before each payment after the first (default 0; `--wait N` too). For big payouts, see [Big payouts](#big-payouts-be-kind-to-providers) |
-| `key_file` | `KESA_KEY_FILE` | where the encrypted key is (default: `kesa.key.enc` beside `kesa.toml`) |
+| `key_file` | `KESA_KEY_FILE` | where the encrypted key is (default: `kesa.key.enc` beside `kesa.toml`; a relative path is read from `kesa.toml`'s folder). Every command and the app use the same one |
 | `nwc_relay` | | NWC: the relay's name, shown in the app (the connection itself comes only from the key file) |
 
-The environment variables are for `kesa pay`; `kesa serve` reads the file only.
+The environment variables are for `kesa pay`; the app reads the file only, except
+`KESA_KEY_FILE`, which every command and the app follow.
 
 ## Your Blink API key: scopes and limits
 

@@ -30,7 +30,7 @@ from .backends import ALLOWED_API_HOSTS, api_url_ok
 from .config import (DEFAULT_API_URL, DEFAULT_CONFIG_NAME, Config, ConfigError,
                      cli_config_path, configured_key_file, dump_settings,
                      flatten_settings, load_config, load_settings_file,
-                     plaintext_key_in, blink_key_ok)
+                     plaintext_key_in, blink_key_ok, settings_key_file)
 from .csv_io import (RESULTS_AS_PAYOUT_MESSAGE, CsvError, check_new_rows, load_results,
                      parse_payouts)
 from .keepawake import keep_awake
@@ -81,7 +81,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="skip the LUD-16 resolve/min-max check (not recommended)")
     pay.add_argument("--key-file", metavar="PATH",
                      help="encrypted key file to unlock for this send "
-                          "(default: kesa.key.enc beside the config file)")
+                          "(default: KESA_KEY_FILE, else key_file in the config, else kesa.key.enc beside it)")
 
     split = sub.add_parser(
         "split",
@@ -115,20 +115,20 @@ def build_parser() -> argparse.ArgumentParser:
                         help="which wallet: blink (default) or nwc")
     keyset.add_argument("--key-file", metavar="PATH",
                         help="where to write the encrypted key "
-                             "(default: kesa.key.enc beside the config)")
+                             "(default: KESA_KEY_FILE, else key_file in the config, else kesa.key.enc beside it)")
     keyset.add_argument("--config", metavar="PATH",
                         help="the settings file to save the wallet ID in "
-                             "(default: kesa.toml here); the key file sits beside it")
+                             "(default: kesa.toml here)")
     keyrotate = keysub.add_parser(
         "rotate",
         help="change the password protecting the encrypted key (re-encrypts it "
              "in place; also upgrades an old key file to the current KDF)")
     keyrotate.add_argument("--key-file", metavar="PATH",
                            help="encrypted key file to rotate "
-                                "(default: kesa.key.enc in the CWD)")
+                                "(default: KESA_KEY_FILE, else key_file in the config, else kesa.key.enc beside it)")
     keyrotate.add_argument("--config", metavar="PATH",
-                           help="config file whose directory the default key "
-                                "file sits beside")
+                           help="config file whose key file to rotate (default: "
+                                "kesa.toml here)")
     keyremove = keysub.add_parser(
         "remove",
         help="delete the saved key from this computer (asks for its password; "
@@ -158,9 +158,10 @@ def build_parser() -> argparse.ArgumentParser:
     resolve.add_argument("outcome", choices=list(held_mod.OUTCOMES),
                          help="what your wallet shows")
     resolve.add_argument("--config", metavar="PATH",
-                         help="config file whose directory the default key file sits beside")
+                         help="config file whose key file to unlock (default: kesa.toml here)")
     resolve.add_argument("--key-file", metavar="PATH",
-                         help="encrypted key file (default: kesa.key.enc beside the config)")
+                         help="encrypted key file "
+                              "(default: KESA_KEY_FILE, else key_file in the config, else kesa.key.enc beside it)")
 
     serve = sub.add_parser(
         "serve",
@@ -173,7 +174,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="config file to read/write (default: kesa.toml in the CWD, "
                             "else the Kesa app's if it exists)")
     serve.add_argument("--key-file", metavar="PATH",
-                       help="encrypted key file path (default: kesa.key.enc beside the config)")
+                       help="encrypted key file "
+                            "(default: KESA_KEY_FILE, else key_file in the config, else kesa.key.enc beside it)")
     serve.add_argument("--port", type=int, default=DEFAULT_PORT,
                        help=f"port to bind on 127.0.0.1 (default: {DEFAULT_PORT})")
 
@@ -417,6 +419,22 @@ def cmd_split(args) -> int:
     return 0
 
 
+def _key_path(args, nothing: str) -> Optional[Path]:
+    """The key file a command acts on: --key-file, else the one a send unlocks
+    and the app uses (KESA_KEY_FILE, else key_file in the settings file, else
+    beside it). None, said on stderr, when the settings file can't be read."""
+    given = getattr(args, "key_file", None)
+    if given:
+        return Path(given)
+    config_path = Path(getattr(args, "config", None) or DEFAULT_CONFIG_NAME)
+    try:
+        return settings_key_file(config_path)
+    except ConfigError as exc:
+        print(f"error: {exc}. Fix it first, or give --key-file; {nothing}.",
+              file=sys.stderr)
+        return None
+
+
 def _unlock_key_file(path: Path) -> Credential:
     """Prompt (no echo) for the password and decrypt the key file. The password
     is never stored or logged; the returned credential lives only in the caller."""
@@ -451,7 +469,11 @@ def cmd_key_set(args) -> int:
     # Where the key goes: --key-file, else where a send looks for it (so a send
     # never unlocks a different, older key file).
     given = getattr(args, "key_file", None)
-    path = Path(given) if given else configured_key_file(saved, str(config_path))
+    try:
+        path = Path(given) if given else configured_key_file(saved, str(config_path))
+    except ConfigError as exc:               # a key_file setting that is refused
+        print(f"error: {exc}. Fix it first; nothing written.", file=sys.stderr)
+        return 2
     if path.exists():
         try:
             answer = input(f"  Replace the saved key at {path}? [y/N] ")
@@ -714,10 +736,9 @@ def _key_set_nwc(config_path: Path, raw: dict, saved: dict, path: Path, given) -
 
 
 def cmd_key_rotate(args) -> int:
-    if getattr(args, "key_file", None):
-        path = Path(args.key_file)
-    else:
-        path = default_key_path(getattr(args, "config", None))
+    path = _key_path(args, "nothing changed")
+    if path is None:
+        return 2
 
     if not path.exists():
         print(f"error: no encrypted key file at {path}; run `kesa key set` first.",
@@ -761,21 +782,9 @@ def cmd_key_rotate(args) -> int:
 def cmd_key_remove(args) -> int:
     """Delete the saved key file, as Settings' Remove this wallet does: its
     password first, so a stray command can't wipe it."""
-    given = getattr(args, "key_file", None)
-    if given:
-        path = Path(given)
-    else:
-        # The file a send would unlock (KESA_KEY_FILE, else key_file in kesa.toml,
-        # else beside the config). A settings file that can't be read is never
-        # guessed past.
-        config_path = Path(getattr(args, "config", None) or DEFAULT_CONFIG_NAME)
-        try:
-            saved = flatten_settings(load_settings_file(config_path))
-        except ConfigError as exc:
-            print(f"error: {exc}. Fix it first, or give --key-file; nothing removed.",
-                  file=sys.stderr)
-            return 2
-        path = configured_key_file(saved, str(config_path))
+    path = _key_path(args, "nothing removed")
+    if path is None:
+        return 2
 
     if not path.exists():
         print(f"error: no saved key at {path}; nothing removed.", file=sys.stderr)
@@ -802,11 +811,18 @@ def cmd_key_remove(args) -> int:
         password = None
 
     print(f"  Removed: {path}")
-    # The app always uses the key file beside its config: say so when that one
-    # is still there (a --key-file, KESA_KEY_FILE or key_file setting elsewhere).
-    app_key = default_key_path(getattr(args, "config", None))
-    if app_key.exists() and os.path.realpath(app_key) != os.path.realpath(path):
-        print(f"  Note: another saved key is still at {app_key}.")
+    # A --key-file elsewhere: the key that sends and the app use is untouched.
+    # Say so when it is still there, so this never reads as a disconnect.
+    if getattr(args, "key_file", None):
+        try:
+            used = settings_key_file(
+                Path(getattr(args, "config", None) or DEFAULT_CONFIG_NAME))
+        except ConfigError:
+            used = None
+        if (used is not None and used.exists()
+                and os.path.realpath(used) != os.path.realpath(path)):
+            print(f"  Note: another saved key is still at {used}, and Kesa uses "
+                  "that one.")
     return 0
 
 
@@ -878,9 +894,11 @@ def cmd_resolve(args) -> int:
         print("  Pending in your wallet counts as went out.")
 
     if not sent:
-        key_path = (Path(args.key_file) if args.key_file
-                    else default_key_path(args.config))
-        # The dangerous direction always needs the password, as in the app.
+        # The dangerous direction always needs the password, as in the app: the
+        # same key file the app and a send use.
+        key_path = _key_path(args, "nothing changed")
+        if key_path is None:
+            return 2
         if not key_path.exists():
             print(f"error: no encrypted key file at {key_path}; pass --key-file or "
                   "--config. Nothing changed.", file=sys.stderr)

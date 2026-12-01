@@ -9,6 +9,15 @@ while Kesa is in alpha (0.x), any release may change how things work.
   computer (beside **Connect a different wallet**), and so can `kesa key remove`. Both ask
   for the password, and the app never does it while a payout is sending. It isn't a revoke:
   the connection keeps working until you revoke it in your wallet.
+- **One key file for everything.** The app, `kesa key rotate` and `kesa resolve` now use the
+  key file a send unlocks (`KESA_KEY_FILE`, else `key_file` in `kesa.toml`, else
+  `kesa.key.enc` beside it). Before, they always used the one beside `kesa.toml`, so with a
+  `key_file` setting, Settings' **Change the password** and **Remove this wallet** acted on
+  a different file. The app now follows `KESA_KEY_FILE` too, and `kesa key rotate` and
+  `kesa resolve` refuse (unless given `--key-file`) while `kesa.toml` can't be read. A
+  relative `key_file` is now read from `kesa.toml`'s folder, not the current one, and one
+  naming another computer (`\\server\share\...`) is refused. If you once used
+  `kesa key set --key-file`, the app now uses that file: Settings shows its path.
 
 ## 0.1.1 (alpha) – 2026-12-01
 

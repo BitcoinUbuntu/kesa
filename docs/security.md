@@ -57,6 +57,11 @@ say.
   settings file that points somewhere else is refused.
 - **The key file is yours only.** It is written with owner-only permissions (on Windows,
   a best-effort access-list change).
+- **One key file, on this computer.** Every command and the app use the same file:
+  `KESA_KEY_FILE`, else `key_file` in `kesa.toml`, else `kesa.key.enc` beside it. A
+  `key_file` naming another computer (`\\server\share`, `//server`) is refused, so a
+  `kesa.toml` you were sent can't make Kesa reach out to another machine. Not covered: a
+  mapped network drive letter, or a link that points to one.
 - **Use a limited key.** Give the key only Read and Write, set spending limits in Blink,
   and keep only about one payout's worth in the wallet. You can revoke a key in the Blink
   dashboard at any time, even right after each payout.

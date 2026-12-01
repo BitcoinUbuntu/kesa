@@ -410,7 +410,8 @@ def add_app_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--config", metavar="PATH",
                    help=f"config file (default: {app_config_path()})")
     p.add_argument("--key-file", metavar="PATH",
-                   help="encrypted key file (default: kesa.key.enc beside the config)")
+                   help="encrypted key file "
+                        "(default: KESA_KEY_FILE, else key_file in the config, else kesa.key.enc beside it)")
     p.add_argument("--port", type=int, default=DEFAULT_APP_PORT,
                    help="port on 127.0.0.1 (default: a free one)")
     p.add_argument("--debug", action="store_true",

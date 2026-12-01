@@ -94,7 +94,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from . import __stage__, __version__
 from . import backends
@@ -111,7 +111,7 @@ from .config import DEFAULT_WAIT_SECONDS, KEY_WAIT, MAX_WAIT_SECONDS, parse_wait
 from .config import dump_settings as dump_kesa_toml
 from .config import (NWC_AS_BLINK_KEY, blink_key_ok, nwc_in_env_message, nwc_uri_in,
                      nwc_uri_in_environment, plaintext_key_in_file, load_settings_file,
-                     flatten_settings)
+                     flatten_settings, configured_key_file, settings_key_file)
 from .config import read_settings_lenient as _read_flat_toml
 from .fees import (DEFAULT_FEE_PER_PAYMENT, DEFAULT_FEE_PERCENT, KEY_FLAT, FeeBuffer,
                    format_percent, low_buffer_warning_for_plan, parse_flat,
@@ -121,7 +121,7 @@ from .csv_io import (_ADDRESS_KEYS, _AMOUNT_KEYS, _ID_KEYS, _MEMO_KEYS, CsvError
                      parse_sats, problem_lines, write_file_atomic)
 from .keystore import (KEY_FILE_BUSY, MIN_PASSWORD_LENGTH, UNRECOGNISED_KEY_FILE,
                        WRONG_PASSWORD, Credential,
-                       KeystoreError, default_key_path, key_file_lock, read_credential,
+                       KeystoreError, key_file_lock, read_credential,
                        write_credential)
 from .models import (NO_ANSWER_MARK, HELD_STATUSES, MOVABLE_STATUSES, STATUS_FAILED, STATUS_GIVEN_UP,
                      STATUS_MOVED,
@@ -3981,6 +3981,20 @@ def handle_draft_autosave(payload: Dict[str, object], config_path: str | Path, *
     return 200, {"ok": True, "draft_id": saved.draft_id}
 
 
+def app_key_file(config_path: str | Path, fallback: Optional[Path] = None) -> Path:
+    """The key file the app uses: the one rule every command follows
+    (KESA_KEY_FILE, else key_file in kesa.toml, else beside it), so Settings
+    never changes a different file from the one a send unlocks. When kesa.toml
+    can't be read (the app still opens): ``fallback``, the last one found, else
+    KESA_KEY_FILE or the file beside it."""
+    try:
+        return settings_key_file(config_path)
+    except ConfigError:
+        if fallback is not None:
+            return fallback
+        return configured_key_file({}, str(config_path))
+
+
 def _review_of_built(csv_text: str, config_path: str | Path,
                      key_file: Optional[str | Path], prefs: Optional[Dict[str, object]],
                      state: Optional[Dict[str, str]], busy: Optional[Path]) -> str:
@@ -3990,7 +4004,7 @@ def _review_of_built(csv_text: str, config_path: str | Path,
     for k, v in (state or {}).items():
         form["b_" + k] = [v or ""]
     if key_file is None:
-        key_file = default_key_path(str(config_path))
+        key_file = app_key_file(config_path)
     return handle_review(form, config_path, key_file, prefs, busy_path=busy)[1]
 
 
@@ -5566,7 +5580,7 @@ def handle_fix(form: Dict[str, List[str]], config_path: str | Path,
 # --------------------------------------------------------------------------- #
 def make_handler(results_path: Optional[str | Path],
                  config_path: str | Path,
-                 key_file: str | Path,
+                 key_file: Optional[str | Path],
                  run_manager_override: Optional["RunManager"] = None):
     """Build a request handler class bound to the app's paths.
 
@@ -5599,13 +5613,48 @@ def make_handler(results_path: Optional[str | Path],
     # a test can supply a synchronous RunManager; production uses a fresh async one.
     run_manager = run_manager_override or RunManager()
 
+    # The key file. Given (--key-file): that one. Otherwise the one rule
+    # (app_key_file), read again on each request, so a `kesa key set
+    # --key-file` while the app is open never leaves the two on different files.
+    pinned_key = Path(key_file) if key_file is not None else None
+    last_key: List[Path] = [app_key_file(config_path)] if pinned_key is None else []
+
+    def current_key_file() -> Path:
+        if pinned_key is not None:
+            return pinned_key
+        last_key[0] = app_key_file(config_path, fallback=last_key[0])
+        return last_key[0]
+
+    def strict_key_file() -> Tuple[Optional[Path], str]:
+        """The key file for anything that unlocks or changes it (a send, a
+        password check, connect, change the password, remove): the one the
+        rule names, never a guess. (None, why) while kesa.toml can't be read
+        or its key_file is refused, as the CLI refuses; pages still show the
+        last file found."""
+        if pinned_key is not None:
+            return pinned_key, ""
+        try:
+            path = configured_key_file(
+                flatten_settings(_read_settings_strict(config_path)), str(config_path))
+        except ConfigError as exc:
+            return None, _unreadable_message(exc)
+        last_key[0] = path
+        return path, ""
+
+    def changing_key_file(change: Callable[[Path], Tuple[int, dict]]) -> Tuple[int, dict]:
+        path, why = strict_key_file()
+        if path is None:
+            return 200, {"ok": False, "error": why}
+        return change(path)
+
     # The last Save & connect result (balance, budget, warnings), shown once on
     # the Settings page it reloads to (/settings?connected=1), so it stays until
     # you leave the page. In memory only; no extra wallet call, nothing in the URL.
     last_connect: Dict[str, object] = {}
 
     def connect_and_remember(payload: Dict[str, object]) -> Tuple[int, dict]:
-        status, res = handle_connect(payload, config_path, key_file, run_manager)
+        status, res = changing_key_file(
+            lambda kf: handle_connect(payload, config_path, kf, run_manager))
         if res.get("ok"):
             last_connect.clear()
             last_connect.update({k: res[k] for k in ("balance", "budget", "warnings")
@@ -5975,7 +6024,7 @@ def make_handler(results_path: Optional[str | Path],
                 # The runner's preflight refused (balance, a changed payout, the
                 # fee setting): nothing was sent. Back to Review, with why.
                 status, page = handle_review(run_manager.review_form, config_path,
-                                             key_file, self._prefs(),
+                                             current_key_file(), self._prefs(),
                                              error=run_manager.error_message)
                 if status == 200:
                     return page
@@ -6111,7 +6160,7 @@ def make_handler(results_path: Optional[str | Path],
             prefs = self._prefs()
             if path == "/":
                 self._send_html(200, render_home_page(
-                    config_path, key_file, results_path, prefs,
+                    config_path, current_key_file(), results_path, prefs,
                     notice=current_draft_notice(config_path, back="home",
                                                 busy=self._busy_path()),
                     attention=attention_line(config_path, busy=self._busy_path())))
@@ -6126,7 +6175,7 @@ def make_handler(results_path: Optional[str | Path],
                 if query.get("connected", ["0"])[0] == "1" and last_connect:
                     just = dict(last_connect)
                     last_connect.clear()
-                self._send_html(200, render_settings_page(config_path, key_file,
+                self._send_html(200, render_settings_page(config_path, current_key_file(),
                                                           prefs, saved=saved,
                                                           just_connected=just))
             elif path == "/docs":
@@ -6198,7 +6247,7 @@ def make_handler(results_path: Optional[str | Path],
                 did = (query.get("draft") or [""])[0]
                 if did:
                     page = render_draft_continue(config_path, did, prefs,
-                                                 busy=self._busy_path(), key_file=key_file)
+                                                 busy=self._busy_path(), key_file=current_key_file())
                 else:
                     page = render_build_entry(config_path, prefs, busy=self._busy_path())
                 self._send_html(200, page)
@@ -6241,7 +6290,7 @@ def make_handler(results_path: Optional[str | Path],
                     return
                 busy = run_manager.results_path if run_manager.is_running() else None
                 status, page = handle_upload(content_type, body, self._prefs(),
-                                             config_path=config_path, key_file=key_file,
+                                             config_path=config_path, key_file=current_key_file(),
                                              busy_path=busy)
                 self._send_html(status, page)
             elif path == "/build":
@@ -6256,7 +6305,7 @@ def make_handler(results_path: Optional[str | Path],
                     return
                 built: List[str] = []
                 page = handle_build(form, config_path, self._prefs(),
-                                    busy=self._busy_path(), key_file=key_file,
+                                    busy=self._busy_path(), key_file=current_key_file(),
                                     built_url=built)
                 if built:
                     self._redirect(built[0])      # Review at its own GET address
@@ -6293,7 +6342,7 @@ def make_handler(results_path: Optional[str | Path],
                     return
                 busy = run_manager.results_path if run_manager.is_running() else None
                 again: List[str] = []
-                status, page = handle_review(form, config_path, key_file, self._prefs(),
+                status, page = handle_review(form, config_path, current_key_file(), self._prefs(),
                                              busy_path=busy, review_url=again)
                 if status == 200 and again:
                     self._redirect(again[0])      # the new payout's own Review
@@ -6312,7 +6361,11 @@ def make_handler(results_path: Optional[str | Path],
                 if reason:
                     self._reject_html(403, reason)
                     return
-                result, payload = handle_send(form, config_path, key_file,
+                key_path, why = strict_key_file()
+                if key_path is None:
+                    self._send_html(400, _error_page(why, self._prefs()))
+                    return
+                result, payload = handle_send(form, config_path, key_path,
                                               self._prefs(), run_manager)
                 if result == "redirect":
                     self._redirect(payload)
@@ -6332,7 +6385,11 @@ def make_handler(results_path: Optional[str | Path],
                 if reason:
                     self._reject_html(403, reason)
                     return
-                result, payload = handle_resolve(form, config_path, key_file,
+                key_path, why = strict_key_file()
+                if key_path is None:
+                    self._send_html(400, _error_page(why, self._prefs()))
+                    return
+                result, payload = handle_resolve(form, config_path, key_path,
                                                  self._prefs(), run_manager)
                 if result == "redirect":
                     self._redirect(payload)
@@ -6399,7 +6456,11 @@ def make_handler(results_path: Optional[str | Path],
                 if reason:
                     self._reject_html(403, reason)
                     return
-                result, payload = handle_check(form, config_path, key_file,
+                key_path, why = strict_key_file()
+                if key_path is None:
+                    self._send_html(400, _error_page(why, self._prefs()))
+                    return
+                result, payload = handle_check(form, config_path, key_path,
                                                self._prefs(), run_manager)
                 if result == "redirect":
                     self._redirect(payload)
@@ -6421,16 +6482,18 @@ def make_handler(results_path: Optional[str | Path],
                     self._redirect("/settings?saved=1")
                 else:
                     self._send_html(
-                        200, render_settings_page(config_path, key_file,
+                        200, render_settings_page(config_path, current_key_file(),
                                                   self._prefs(), error=err))
             elif path == "/api/setup":
                 self._handle_json_post(connect_and_remember)
             elif path == "/api/change-password":
                 self._handle_json_post(
-                    lambda payload: handle_change_password(payload, key_file, run_manager))
+                    lambda payload: changing_key_file(
+                        lambda kf: handle_change_password(payload, kf, run_manager)))
             elif path == "/api/remove-wallet":
                 self._handle_json_post(
-                    lambda payload: handle_remove_wallet(payload, key_file, run_manager))
+                    lambda payload: changing_key_file(
+                        lambda kf: handle_remove_wallet(payload, kf, run_manager)))
             elif path == "/api/import-kind":
                 self._handle_json_post(
                     lambda payload: handle_import_kind(payload, config_path,
@@ -6683,15 +6746,13 @@ def build_server(results_path: Optional[str | Path] = None,
     """Create (but do not start) the loopback-only HTTP server.
 
     Always binds HOST (127.0.0.1). Pass port=0 for an ephemeral port (tests do).
-    ``config_path`` defaults to ``kesa.toml`` in the CWD; ``key_file`` defaults to
-    the encrypted key file beside it. ``run_manager`` is injectable (a test may
+    ``config_path`` defaults to ``kesa.toml`` in the CWD; ``key_file`` (None)
+    follows the one rule, app_key_file, on each request. ``run_manager`` is injectable (a test may
     pass a synchronous one for deterministic sends); production leaves it None and
     a fresh background-threaded RunManager is created.
     """
     if config_path is None:
         config_path = Path.cwd() / DEFAULT_CONFIG_NAME
-    if key_file is None:
-        key_file = default_key_path(str(config_path))
     handler = make_handler(results_path, config_path, key_file, run_manager)
     handler.timeout = REQUEST_TIMEOUT
     try:
@@ -6720,8 +6781,6 @@ def serve(results_path: Optional[str | Path] = None, port: int = DEFAULT_PORT,
     """Start the app and block until interrupted."""
     if config_path is None:
         config_path = Path.cwd() / DEFAULT_CONFIG_NAME
-    if key_file is None:
-        key_file = default_key_path(str(config_path))
     httpd = build_server(results_path, port, config_path, key_file)
     bound_port = httpd.server_address[1]
     print(f"  Kesa app – local only (127.0.0.1), hardened. Sending is behind an")
