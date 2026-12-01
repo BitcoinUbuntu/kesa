@@ -1905,6 +1905,7 @@ _APP_JS = r"""(function(){
             return r.text().then(function(html){
               finish();
               document.open(); document.write(html); document.close();
+              window.scrollTo(0, 0);           // the answer's line is at the top, as on a load
             });
           })
           .catch(function(){ finish(); failed(); });

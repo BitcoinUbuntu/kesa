@@ -147,6 +147,10 @@ def test_the_page_sends_the_check_itself():
     assert "e.preventDefault()" in js
     assert "method:'POST'" in js and "new FormData(form)" in js
     assert "document.open(); document.write(html); document.close();" in js
+    # The answer's line ("2 of 30 addresses failed…") is at the top of the
+    # page: show it there, as a page load would, not at the old scroll spot.
+    swap = js.split("document.close();", 1)[1]
+    assert swap.lstrip().startswith("window.scrollTo(0, 0);")
     assert "window.location.href=r.url" in js        # a redirect is followed
     # The plain post is stopped before anything else, so a second click can
     # never go out as one.
