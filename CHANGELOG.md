@@ -7,8 +7,9 @@ while Kesa is in alpha (0.x), any release may change how things work.
 
 - **Remove this wallet.** Settings can now delete the saved wallet connection from this
   computer (beside **Connect a different wallet**), and so can `kesa key remove`. Both ask
-  for the password, and the app never does it while a payout is sending. It isn't a revoke:
-  the connection keeps working until you revoke it in your wallet.
+  for the password. On Windows, both refuse while any copy of Kesa you're running is
+  sending a payout; on macOS and Linux, Settings refuses while its own payout is sending.
+  It isn't a revoke: the connection keeps working until you revoke it in your wallet.
 - **One key file for everything.** The app, `kesa key rotate` and `kesa resolve` now use the
   key file a send unlocks (`KESA_KEY_FILE`, else `key_file` in `kesa.toml`, else
   `kesa.key.enc` beside it). Before, they always used the one beside `kesa.toml`, so with a

@@ -132,3 +132,32 @@ def windows_mutex(name: str):
     finally:
         if handle:
             kernel32.CloseHandle(handle)
+
+
+REMOVE_WHILE_SENDING = ("A payout is sending on this computer. Try again when it ends. "
+                        "Nothing changed.")
+
+
+def run_live_on_this_machine(name: str = RUN_MUTEX) -> bool:
+    """True when a live run anywhere on this computer holds ``name`` (the app,
+    another copy of it, ``kesa serve`` or ``kesa pay``): for a change that must
+    wait for it, like removing the saved wallet. Windows only, like the mutex;
+    elsewhere, or when Windows can't say, False (the caller's own checks still
+    apply)."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenMutexW.restype = ctypes.c_void_p
+        kernel32.OpenMutexW.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_wchar_p]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        synchronize = 0x00100000
+        handle = kernel32.OpenMutexW(synchronize, False, name)
+        if handle:
+            kernel32.CloseHandle(handle)
+            return True
+        # It exists but this process may not open it: still a live run.
+        return ctypes.get_last_error() == 5          # ERROR_ACCESS_DENIED
+    except Exception:  # pragma: no cover - can't tell: the caller's checks stand
+        return False

@@ -2509,6 +2509,11 @@ def handle_remove_wallet(payload: Dict[str, object], key_file: str | Path,
     saved copy goes: the connection works until it is revoked in the wallet."""
     if not Path(key_file).exists():        # before the lock: its folder may be gone too
         return 200, {"ok": False, "error": "No wallet is saved."}
+    if runlock.run_live_on_this_machine():
+        # A run in another copy of Kesa (the desktop app beside kesa serve, or
+        # kesa pay): this app's own lock below can't see it. One that starts
+        # after this check has unlocked its key already, so it still finishes.
+        return 200, {"ok": False, "error": runlock.REMOVE_WHILE_SENDING}
     if run_manager is None:
         return _key_locked(key_file, lambda: _remove_wallet(payload, key_file))
     with run_manager.exclusive() as free:

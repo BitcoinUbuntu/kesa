@@ -68,4 +68,5 @@ kesa = ["static/*.svg", "static/*.ico", "static/*.png", "static/fonts/*.woff2", 
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["no_app_session: talk to the app without its launch secret"]
+markers = ["no_app_session: talk to the app without its launch secret",
+           "real_run_mutex: ask Windows for the run mutex instead of 'no run elsewhere'"]

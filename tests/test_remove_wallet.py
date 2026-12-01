@@ -9,6 +9,7 @@ Settings shows Not connected. Not a revoke: the page says so.
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import urllib.error
@@ -108,6 +109,22 @@ def test_never_while_a_run_is_sending(tmp_path):
     assert read_credential(kf, _PW).secret == _KEY
     assert _remove(kf, mgr=mgr)["ok"] is True    # free again: it goes ahead
     assert not kf.exists()
+
+
+def test_never_while_a_run_sends_in_another_copy_of_kesa(tmp_path, monkeypatch):
+    """A run in another copy (the desktop app beside `kesa serve`, or `kesa
+    pay`) holds the machine-wide run mutex, which this app's own lock can't
+    see: Remove refuses, before the password, and deletes nothing."""
+    kf = _saved(tmp_path)
+    monkeypatch.setattr(serve_mod.runlock, "run_live_on_this_machine", lambda name=None: True)
+    for mgr in (None, RunManager(synchronous=True)):
+        res = _remove(kf, current="wrong-password-00", mgr=mgr)
+        assert res == {"ok": False, "error": serve_mod.runlock.REMOVE_WHILE_SENDING}
+    assert read_credential(kf, _PW).secret == _KEY
+    # Never asked about the password, so no wrong guess was counted.
+    assert serve_mod._PASSWORD_GATE.wrong == 0
+    monkeypatch.setattr(serve_mod.runlock, "run_live_on_this_machine", lambda name=None: False)
+    assert _remove(kf)["ok"] is True and not kf.exists()
 
 
 def test_never_while_someone_else_holds_the_key_file(tmp_path):
@@ -251,6 +268,55 @@ def test_cli_refuses_while_settings_holds_the_key_file(tmp_path, monkeypatch, ca
         assert _cli(monkeypatch, []) == 2
     assert "another copy" in capsys.readouterr().err
     assert read_credential(kf, _PW).secret == _KEY
+
+
+def test_cli_refuses_while_a_run_sends_on_this_computer(tmp_path, monkeypatch, capsys):
+    """A live run anywhere on this computer (the app, kesa serve, kesa pay):
+    `kesa key remove` refuses without asking for the password."""
+    kf = _saved(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "run_live_on_this_machine", lambda name=None: True)
+    asked = []
+    monkeypatch.setattr(cli.getpass, "getpass", lambda *a, **k: asked.append(1) or _PW)
+    assert cli.main(["key", "remove"]) == 2
+    assert "A payout is sending on this computer" in capsys.readouterr().err and not asked
+    assert read_credential(kf, _PW).secret == _KEY
+
+
+def test_cli_refuses_when_a_run_starts_while_the_password_is_typed(tmp_path, monkeypatch,
+                                                                   capsys):
+    kf = _saved(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    live = [False]
+    monkeypatch.setattr(cli, "run_live_on_this_machine", lambda name=None: live[0])
+
+    def typed(*a, **k):
+        live[0] = True                   # a run started meanwhile
+        return _PW
+    monkeypatch.setattr(cli.getpass, "getpass", typed)
+    assert cli.main(["key", "remove"]) == 2
+    assert "A payout is sending on this computer" in capsys.readouterr().err
+    assert read_credential(kf, _PW).secret == _KEY
+
+
+@pytest.mark.real_run_mutex
+@pytest.mark.skipif(os.name != "nt", reason="the run mutex is Windows only")
+def test_the_run_mutex_is_seen_from_here_while_held():
+    """The real Windows call, on a mutex name of its own (a real Kesa sending
+    on this computer never changes the answer)."""
+    from kesa.runlock import run_live_on_this_machine, windows_mutex
+    name = f"Kesa-test-{os.getpid()}-{threading.get_ident()}"
+    assert run_live_on_this_machine(name) is False
+    with windows_mutex(name):
+        assert run_live_on_this_machine(name) is True
+    assert run_live_on_this_machine(name) is False
+
+
+@pytest.mark.real_run_mutex
+@pytest.mark.skipif(os.name == "nt", reason="elsewhere there is no run mutex")
+def test_without_a_run_mutex_nothing_is_seen():
+    from kesa.runlock import run_live_on_this_machine
+    assert run_live_on_this_machine() is False
 
 
 def test_cli_with_no_saved_key(tmp_path, monkeypatch, capsys):

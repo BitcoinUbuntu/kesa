@@ -95,6 +95,20 @@ def _no_real_keep_awake(monkeypatch):
     monkeypatch.setattr(keepawake, "_spawn", lambda _argv: None)
 
 
+@pytest.fixture(autouse=True)
+def _no_run_elsewhere(request, monkeypatch):
+    """Removing the wallet waits for a live run anywhere on this computer
+    (``runlock.run_live_on_this_machine``, the run mutex). A real Kesa sending
+    on this machine (dogfood, filming) must not change a test's answer: no run
+    elsewhere, unless a test says so. Mark a test ``real_run_mutex`` to ask
+    Windows for real."""
+    if request.node.get_closest_marker("real_run_mutex"):
+        return
+    from kesa import cli, runlock
+    monkeypatch.setattr(runlock, "run_live_on_this_machine", lambda name=None: False)
+    monkeypatch.setattr(cli, "run_live_on_this_machine", lambda name=None: False)
+
+
 # Port -> launch secret of every app server the current test started.
 APP_SECRETS: dict = {}
 

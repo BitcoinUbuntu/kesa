@@ -40,7 +40,8 @@ from .keystore import (KEY_FILE_BUSY, MIN_PASSWORD_LENGTH, WRONG_PASSWORD, Crede
                        write_credential)
 from .planner import format_plan
 from .report import report_path_for
-from .runlock import RUN_MUTEX, windows_mutex
+from .runlock import (REMOVE_WHILE_SENDING, RUN_MUTEX, run_live_on_this_machine,
+                      windows_mutex)
 from .runner import PreflightError, ResultsChangedError, run
 from .serve import DEFAULT_PORT, PortInUse, serve
 from .split import (SplitError, build_payout, default_out_path,
@@ -790,9 +791,22 @@ def cmd_key_remove(args) -> int:
         print(f"error: no saved key at {path}; nothing removed.", file=sys.stderr)
         return 2
 
+    def sending() -> bool:
+        # A live run anywhere on this computer (the app, kesa serve, kesa pay):
+        # its wallet stays unremoved until it ends, as in Settings.
+        if run_live_on_this_machine():
+            print(f"error: {REMOVE_WHILE_SENDING}", file=sys.stderr)
+            return True
+        return False
+
+    if sending():
+        return 2
     print(f"  Removing the saved key: {path}")
     print("  It keeps working until you revoke it in your wallet.")
     password = getpass.getpass("  Password: ")
+    if sending():                    # a run may have started while you typed
+        password = None
+        return 2
     try:
         # Fail-closed: a wrong password raises before anything is deleted.
         remove_keyfile(path, password)
