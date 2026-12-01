@@ -62,7 +62,7 @@ from .base import PaymentBackend, _plain
 from .nostr import (NostrError, nip04_decrypt, nip04_encrypt, nip44_conversation_key,
                     nip44_decrypt, nip44_encrypt, parse_nwc_uri, sign_event, tag_values,
                     verify_event)
-from .relay import RelayConnection, RelayError
+from .relay import RelayConnection, RelayError, RelayRefused
 
 log = logging.getLogger("kesa.nwc")
 
@@ -218,6 +218,22 @@ class NwcBackend(PaymentBackend):
         # confirms in well under a second, so a silent (half-open) one is
         # given up on quickly and the request goes out on a fresh connection.
         self.reused_subscribe_timeout = 3.0
+        # A FRESH connection that fails before the publish (the websocket
+        # handshake stalled, or the subscription wasn't confirmed; not a
+        # relay that said no) gets one more try on another new connection
+        # after this pause (seconds): relay.coinos.io stalled one handshake in
+        # a 210-payment run on 1 Dec 2026 and the next row's connection was
+        # fine. Only when the first fresh try gave up within
+        # ``fresh_retry_within`` seconds of starting, and, for a request with
+        # an expiration, only while at least ``fresh_retry_min_left`` seconds
+        # remain before its publish-by time (see ``_publish_by``); the second
+        # try's subscription never waits past that time.
+        self.fresh_retry_pause = 1.5
+        self.fresh_retry_within = 15.0
+        self.fresh_retry_min_left = 5.0
+        # Kept clear of a request's expiration when publishing it, on top of
+        # the largest clock difference Kesa accepts (``max_clock_skew``).
+        self.publish_margin = 5.0
         self._idle_since = 0.0
         self._lock = threading.RLock()
         self._ck: Optional[bytes] = None
@@ -274,11 +290,32 @@ class NwcBackend(PaymentBackend):
             return self._relay
         self._relay = None
         relay = self._relay_factory(self.conn.relay)
-        relay.open()
+        try:
+            relay.open()
+        except BaseException:
+            try:
+                relay.close()               # a half-made connection is not kept
+            except Exception:
+                pass
+            raise
         self._relay = relay
         return relay
 
-    def _open_subscribed(self, sub: str, filt: dict):
+    def _publish_by(self, event: dict) -> Optional[float]:
+        """For a request with an expiration: the monotonic time by which it
+        must be published for the wallet to still take it, even when the
+        wallet's clock is ahead by as much as Kesa accepts. None otherwise."""
+        exp = tag_values(event, "expiration")
+        try:
+            left = int(exp[0]) - self._time() if exp else None
+        except (ValueError, TypeError):
+            return None
+        if left is None:
+            return None
+        return self._monotonic() + left - self.max_clock_skew - self.publish_margin
+
+    def _open_subscribed(self, sub: str, filt: dict, *, publish_by: Optional[float] = None,
+                         fresh_retry: bool = True):
         """The relay connection with ``sub`` confirmed on it: (relay, the
         events it sent first). Nothing is published here.
 
@@ -286,10 +323,16 @@ class NwcBackend(PaymentBackend):
         within the 2-minute wait between payments of a long run), and Kesa
         only learns of it on its next use. So a connection idle longer than
         ``idle_reopen`` is replaced before use, and if a REUSED connection
-        still fails here it is dropped and this is tried once more on a fresh
-        one. Both happen before anything is published, so neither can send a
-        request twice. Raises what the fresh connection raised (RelayError
-        or another error); the caller treats it as "not sent"."""
+        still fails here it is dropped and this is tried on a fresh one. A
+        fresh connection that fails without being refused (a stalled
+        handshake, an unconfirmed subscription) is closed and, after a short
+        pause, tried once more on another new one (``fresh_retry``; see
+        ``fresh_retry_within``). That second try is only made while there is
+        time before ``publish_by``, and its subscription never waits past it.
+        All of this happens before anything is published, so none of it can
+        send a request twice. Raises what the last fresh connection raised
+        (RelayError or another error); the caller treats it as "not sent"."""
+        started = self._monotonic()
         reused = self._relay is not None and not getattr(self._relay, "closed", False)
         if reused and self._monotonic() - self._idle_since > self.idle_reopen:
             self._drop()
@@ -305,8 +348,28 @@ class NwcBackend(PaymentBackend):
                 # is cleaned and cut short): never a secret.
                 log.info("The relay connection had gone stale (%s); opening a fresh one.",
                          str(exc).rstrip("."))
+        try:
+            relay = self._open()
+            return relay, self._subscribe(relay, sub, filt)
+        except Exception as exc:
+            self._drop()
+            now = self._monotonic()
+            if (not fresh_retry or isinstance(exc, RelayRefused)
+                    or now - started > self.fresh_retry_within
+                    or (publish_by is not None and publish_by - now - self.fresh_retry_pause
+                        < self.fresh_retry_min_left)):
+                raise
+            # Kesa's own words or an exception's type: never a secret.
+            why = str(exc).rstrip(".") if isinstance(exc, RelayError) else type(exc).__name__
+            log.info("A new relay connection failed (%s); trying once more.", why)
+        self._sleep(self.fresh_retry_pause)
         relay = self._open()
-        return relay, self._subscribe(relay, sub, filt)
+        timeout = None
+        if publish_by is not None:
+            timeout = min(self.subscribe_timeout, publish_by - self._monotonic())
+            if timeout <= 0:
+                raise RelayError("The relay took too long to answer.")
+        return relay, self._subscribe(relay, sub, filt, timeout=timeout)
 
     def _drop(self) -> None:
         relay, self._relay = self._relay, None
@@ -366,7 +429,7 @@ class NwcBackend(PaymentBackend):
                 return early
             if msg[0] == "CLOSED" and len(msg) >= 2 and msg[1] == sub:
                 why = _plain(msg[2], 80) if len(msg) > 2 else ""
-                raise RelayError("The relay refused the subscription"
+                raise RelayRefused("The relay refused the subscription"
                                  + (f" ({why})." if why else "."))
             if msg[0] == "EVENT" and len(msg) >= 3 and msg[1] == sub:
                 if len(early) < 32:
@@ -418,7 +481,7 @@ class NwcBackend(PaymentBackend):
         return _Reply("garbled", detail="the wallet's answer is empty", created_at=created)
 
     def _exchange(self, event: dict, method: str, timeout: float, *,
-                  grace: float = 0.0) -> _Reply:
+                  grace: float = 0.0, fresh_retry: bool = True) -> _Reply:
         """Subscribe for the reply, publish ``event`` ONCE, wait for the reply.
 
         Anything that fails before the publish is "not_sent". After it, a drop
@@ -430,21 +493,25 @@ class NwcBackend(PaymentBackend):
         repeats refuses one copy (its budget already spent by the other) while
         the other copy is still paying. So Kesa keeps listening for ``grace``
         seconds: a payment answer wins, a different answer makes it unclear,
-        a repeat of the same refusal changes nothing."""
+        a repeat of the same refusal changes nothing.
+
+        ``fresh_retry``: whether a failing fresh connection gets one more try
+        before the publish (see ``_open_subscribed``)."""
         try:
-            return self._exchange_inner(event, method, timeout, grace)
+            return self._exchange_inner(event, method, timeout, grace, fresh_retry)
         except Exception as exc:              # after the publish: it may have gone
             log.error("Relay exchange failed: %s", type(exc).__name__)
             self._drop()
             return _Reply("no_reply", detail="the relay connection failed")
 
     def _exchange_inner(self, event: dict, method: str, timeout: float,
-                        grace: float) -> _Reply:
+                        grace: float, fresh_retry: bool = True) -> _Reply:
         rid = event["id"]
         sub = "kesa-" + rid[:16]
         filt = {"kinds": [KIND_RESPONSE], "authors": [self.conn.wallet_pubkey], "#e": [rid]}
         try:
-            relay, early = self._open_subscribed(sub, filt)
+            relay, early = self._open_subscribed(sub, filt, publish_by=self._publish_by(event),
+                                                 fresh_retry=fresh_retry)
         except RelayError as exc:
             self._drop()
             return _Reply("not_sent", detail=str(exc).rstrip("."))
@@ -541,14 +608,17 @@ class NwcBackend(PaymentBackend):
               again_if_silent: bool = True) -> _Reply:
         """A read-only request (nothing it does can spend), tried twice.
         ``again_if_silent=False``: not asked again when the wallet got it but
-        simply didn't answer in time (only when it never got through)."""
+        simply didn't answer in time (only when it never got through). The
+        second try is itself a retry, so it gets no extra fresh connection:
+        a relay that is down costs three connection tries, not four."""
         reply = _Reply("not_sent", detail="not tried")
-        for _attempt in (1, 2):
+        for attempt in (1, 2):
             try:
                 event = self._request_event(method, params)
             except NostrError as exc:
                 return _Reply("not_sent", detail=str(exc))
-            reply = self._exchange(event, method, timeout or self.request_timeout)
+            reply = self._exchange(event, method, timeout or self.request_timeout,
+                                   fresh_retry=attempt == 1)
             self._note_clock(reply)
             if reply.kind not in ("not_sent", "no_reply"):
                 return reply

@@ -45,6 +45,11 @@ class RelayError(Exception):
     """The relay connection failed or closed. Its message names no secret."""
 
 
+class RelayRefused(RelayError):
+    """The relay answered, and said no (a refused connection or subscription):
+    asking again at once won't change its mind."""
+
+
 class RelayConnection:
     """One websocket to one relay. ``send`` a NIP-01 message (a list), ``recv``
     the next one (a list) or None when ``timeout`` passes first."""
@@ -97,7 +102,7 @@ class RelayConnection:
                         self._handle(events[i + 1:])    # anything sent right after
                         return
                     if isinstance(event, (RejectConnection, RejectData)):
-                        raise RelayError("The relay refused the connection.")
+                        raise RelayRefused("The relay refused the connection.")
         except RelayError:
             self.close()
             raise

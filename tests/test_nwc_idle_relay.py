@@ -8,8 +8,9 @@ so rows went paid, failed, paid, failed.
 
 The rules under test: before the publish, a stale reused connection is
 replaced (an idle one up front, a failing one once more on a fresh socket),
-so the row pays; after the publish nothing is ever published again, whatever
-the connection does.
+and a fresh connection that fails (a stalled handshake, an unconfirmed
+subscription) gets one more fresh try, so the row pays; after the publish
+nothing is ever published again, whatever the connection does.
 """
 
 from __future__ import annotations
@@ -17,11 +18,12 @@ from __future__ import annotations
 import pytest
 
 import kesa.runner as runner_mod
+from kesa.backends.relay import CONNECT_TIMEOUT
 from kesa.csv_io import load_results
 from kesa.models import Outcome
 from kesa.runner import run
 
-from nwc_fakes import make_backend, world
+from nwc_fakes import FakeClock, FakeRelay, FakeWallet, make_backend, world
 from test_nwc_backend import _rows, _runner_backend
 
 NEVER = 10_000.0          # idle_reopen high enough that only the retry can help
@@ -86,7 +88,7 @@ def test_without_the_fix_the_same_run_alternates(tmp_path, monkeypatch):
     be = _runner_backend(clock, wallet, relay)
     be.idle_reopen = NEVER
 
-    def no_retry(sub, filt):                       # the old pre-publish step
+    def no_retry(sub, filt, **_kw):                # the old pre-publish step
         relay_ = be._open()
         return relay_, be._subscribe(relay_, sub, filt)
     be._open_subscribed = no_retry
@@ -139,20 +141,21 @@ def test_a_stale_reused_connection_is_tried_once_more_fresh(w):
     assert [m[0] for m in old.sent[n_sent:]] == ["REQ"]
 
 
-def test_the_retry_is_once_and_then_nothing_is_sent(w):
+def test_after_a_stale_socket_two_fresh_tries_and_then_nothing_is_sent(w):
     clock, wallet, relay, be = w
     be.idle_reopen = NEVER
     clock.advance(120)
     real_factory = be._relay_factory
 
     def factory(url):
-        relay.down = True                          # the fresh connection fails too
+        relay.down = True                          # the fresh connections fail too
         return real_factory(url)
     be._relay_factory = factory
     before = len(relay.connections)
     p, res = _pay(be, wallet)
     assert res.outcome is Outcome.FAILURE and "Nothing was sent" in res.error
-    assert len(relay.connections) == before + 1    # one fresh try, no more
+    assert len(relay.connections) == before + 2    # two fresh tries, no more
+    assert all(c.closed_by_client for c in relay.connections[before:])
     assert relay.publishes_of("pay_invoice") == 0 and wallet.paid_count == 0
 
 
@@ -169,16 +172,293 @@ def test_a_reused_connection_refusing_the_subscription_is_retried_once(w):
     assert relay.publishes_of("pay_invoice") == 0
 
 
-def test_a_fresh_connection_that_fails_is_not_retried(w):
+def test_a_fresh_connection_refusing_the_subscription_is_not_retried(w):
+    """A relay that says no (auth-required, rate-limited) won't change its
+    mind 1.5 s later: only a stall or a failed connect gets a second try."""
     clock, wallet, relay, be = w
     be._drop()                                     # nothing to reuse
     relay.refuse_subs = True
     before = len(relay.connections)
+    start = clock.m
     p, res = _pay(be, wallet)
-    assert res.outcome is Outcome.FAILURE
+    assert res.outcome is Outcome.FAILURE and "Nothing was sent" in res.error
     assert len(relay.connections) == before + 1
     assert _reqs(relay.connections[-1]) == 1
+    assert clock.m == start                        # no pause either
     assert relay.publishes_of("pay_invoice") == 0
+
+
+def test_a_refused_connection_is_not_retried(w):
+    clock, wallet, relay, be = w
+    be._drop()
+    relay.refuse_opens = True
+    before = len(relay.connections)
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.FAILURE and "refused the connection" in res.error
+    assert len(relay.connections) == before + 1
+    assert relay.publishes_of("pay_invoice") == 0
+
+
+def test_a_fresh_connection_that_cant_connect_is_tried_once_more_then_not_sent(w):
+    clock, wallet, relay, be = w
+    be._drop()
+    relay.down = True
+    before = len(relay.connections)
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.FAILURE and "Nothing was sent" in res.error
+    assert len(relay.connections) == before + 2
+    assert all(c.closed_by_client for c in relay.connections[before:])
+    assert relay.publishes_of("pay_invoice") == 0
+
+
+# --------------------------------------------------------------------------- #
+# A fresh connection that fails before the publish (1 Dec 2026, row 32 of a   #
+# 210-payment Coinos run: the websocket handshake stalled past 10 s)          #
+# --------------------------------------------------------------------------- #
+def test_a_handshake_that_stalls_once_is_tried_again_and_pays_once(w):
+    clock, wallet, relay, be = w
+    be._drop()                                     # every payment opens a new connection
+    relay.stall_opens = 1
+    before = len(relay.connections)
+    start = clock.m
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.SUCCESS and not res.reconciled
+    assert relay.publishes_of("pay_invoice") == 1 and wallet.paid_count == 1
+    stalled, fresh = relay.connections[before:]
+    assert stalled.closed_by_client and stalled.sent == []   # closed, never written to
+    assert be._relay is fresh
+    # The stall's 10 s, then the pause, before the second try.
+    assert clock.m - start >= CONNECT_TIMEOUT + be.fresh_retry_pause
+
+
+def test_a_handshake_that_stalls_twice_is_not_sent(w):
+    clock, wallet, relay, be = w
+    be._drop()
+    relay.stall_opens = 2
+    before = len(relay.connections)
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.FAILURE
+    assert "took too long to answer" in res.error and "Nothing was sent" in res.error
+    assert len(relay.connections) == before + 2    # once more, no more
+    assert all(c.closed_by_client for c in relay.connections[before:])
+    assert relay.publishes_of("pay_invoice") == 0 and wallet.paid_count == 0
+
+
+def test_a_subscription_not_confirmed_once_is_tried_again_and_pays_once(w):
+    clock, wallet, relay, be = w
+    be._drop()
+    relay.unconfirmed_subs = 1
+    before = len(relay.connections)
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.SUCCESS
+    first, second = relay.connections[before:]
+    assert first.closed_by_client
+    assert [m[0] for m in first.sent] == ["REQ"]   # the request never went out on it
+    assert relay.publishes_of("pay_invoice") == 1 and wallet.paid_count == 1
+
+
+def test_a_subscription_not_confirmed_twice_is_not_sent(w):
+    clock, wallet, relay, be = w
+    be._drop()
+    relay.unconfirmed_subs = 2
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.FAILURE and "Nothing was sent" in res.error
+    assert "didn't confirm the subscription" in res.error
+    assert relay.publishes_of("pay_invoice") == 0
+
+
+def test_an_idle_connection_replaced_then_a_stall_still_pays_once(w):
+    clock, wallet, relay, be = w
+    old = be._relay
+    n_old = _reqs(old)
+    clock.advance(50)                              # past idle_reopen
+    relay.stall_opens = 1
+    before = len(relay.connections)
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.SUCCESS
+    assert old.closed_by_client and _reqs(old) == n_old
+    assert len(relay.connections) == before + 2
+    assert relay.publishes_of("pay_invoice") == 1 and wallet.paid_count == 1
+
+
+def test_a_stale_socket_then_a_stall_still_pays_once(w):
+    clock, wallet, relay, be = w
+    be.idle_reopen = NEVER
+    old = be._relay
+    n_sent = len(old.sent)
+    clock.advance(120)                             # the relay closed it meanwhile
+    relay.stall_opens = 1
+    before = len(relay.connections)
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.SUCCESS
+    assert [m[0] for m in old.sent[n_sent:]] == ["REQ"]
+    assert len(relay.connections) == before + 2
+    assert relay.publishes_of("pay_invoice") == 1 and wallet.paid_count == 1
+
+
+def test_the_slowest_way_to_a_publish_is_inside_the_request_expiry(w):
+    """A silent reused socket (3 s), a fresh one whose subscription is never
+    confirmed (10 s), the pause, then a fresh one that works: the request
+    still reaches the wallet before its expiration (the fake wallet ignores
+    an expired request, as the spec says)."""
+    clock, wallet, relay, be = w
+    be.idle_reopen = NEVER
+    relay.idle_close, relay.idle_silent = 30.0, True
+    clock.advance(40)                              # half-open now
+    relay.unconfirmed_subs = 1
+    start = clock.m
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.SUCCESS
+    assert relay.publishes_of("pay_invoice") == 1 and wallet.paid_count == 1
+    assert clock.m - start < be.expiry_seconds / 2
+
+
+def test_no_second_fresh_try_once_too_much_time_has_gone(w):
+    clock, wallet, relay, be = w
+    be._drop()
+    be.fresh_retry_within = 5.0                    # the stall alone takes 10 s
+    relay.stall_opens = 1
+    before = len(relay.connections)
+    start = clock.m
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.FAILURE and "Nothing was sent" in res.error
+    assert len(relay.connections) == before + 1
+    assert clock.m - start == pytest.approx(CONNECT_TIMEOUT)   # no pause either
+    assert relay.publishes_of("pay_invoice") == 0
+
+
+def _publish_by(be) -> float:
+    """Seconds after signing by which a pay request must be out."""
+    return be.expiry_seconds - be.max_clock_skew - be.publish_margin
+
+
+def test_the_whole_wait_before_a_publish_is_bounded(w):
+    """Everything fails as slowly as it can: a silent reused socket, then two
+    stalled handshakes. Nothing goes out, and the time it took is capped."""
+    clock, wallet, relay, be = w
+    be.idle_reopen = NEVER
+    relay.idle_close, relay.idle_silent = 30.0, True
+    clock.advance(40)
+    relay.stall_opens = 2
+    start = clock.m
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.FAILURE and "Nothing was sent" in res.error
+    assert relay.publishes_of("pay_invoice") == 0
+    assert clock.m - start <= (be.fresh_retry_within + be.fresh_retry_pause
+                               + CONNECT_TIMEOUT + be.subscribe_timeout)
+
+
+@pytest.mark.parametrize("eose_after", [1.0, 9.0])
+def test_the_slow_second_try_never_publishes_past_the_expiry_a_fast_wallet_clock_allows(
+        w, eose_after):
+    """The slowest second try: a silent reused socket (3 s), a stalled
+    handshake (10 s), the pause, a slow open (9 s), then a slow confirmation.
+    The wallet's clock is 29 s ahead (Kesa accepts up to 30 s), so from its
+    side the request expires 31 s after it was signed. Kesa either gets it
+    out in time (paid) or doesn't send it at all (failed): never an expired
+    request that leaves the row unknown."""
+    clock, wallet, relay, be = w
+    be.idle_reopen = NEVER
+    relay.idle_close, relay.idle_silent = 30.0, True
+    clock.advance(40)
+    wallet.clock_offset = 29.0
+    relay.stall_opens = 1
+    relay.slow_opens = [9.0]
+    relay.eose_delays = [eose_after]
+    start = clock.m
+    p, res = _pay(be, wallet)
+    published = relay.publishes_of("pay_invoice")
+    if eose_after == 1.0:
+        assert res.outcome is Outcome.SUCCESS and published == 1
+    else:
+        assert res.outcome is Outcome.FAILURE and "Nothing was sent" in res.error
+        assert published == 0
+        assert clock.m - start <= _publish_by(be) + 1e-6
+    assert wallet.paid_count == published
+
+
+def test_the_publish_by_follows_the_expiration_rounded_down():
+    """The expiration tag is whole seconds, rounded down: signed at .6 of a
+    second, the request expires 59.4 s later, so it must be out 24.4 s after
+    signing, not 25. The same slow path that pays from a whole-second start
+    (above, a publish at 24.5 s) is not sent from here."""
+    clock = FakeClock(start=1_800_000_000.6)
+    wallet = FakeWallet(clock)
+    relay = FakeRelay(clock, wallet)
+    be = make_backend(wallet, relay, clock)
+    assert be.balance() == 1_000_000
+    be.idle_reopen = NEVER
+    relay.idle_close, relay.idle_silent = 30.0, True
+    clock.advance(40)
+    wallet.clock_offset = 29.0
+    relay.stall_opens = 1
+    relay.slow_opens = [9.0]
+    relay.eose_delays = [1.0]
+    start = clock.m
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.FAILURE and "Nothing was sent" in res.error
+    assert relay.publishes_of("pay_invoice") == 0 and wallet.paid_count == 0
+    assert clock.m - start == pytest.approx(_publish_by(be) - 0.6)
+
+
+def test_without_the_publish_by_cap_that_slow_path_would_send_an_expired_request(w):
+    """The case above, with the cap lifted: the request goes out after the
+    wallet's expiry, is ignored, and the row is left unknown."""
+    clock, wallet, relay, be = w
+    be.idle_reopen = NEVER
+    be._publish_by = lambda event: None
+    relay.idle_close, relay.idle_silent = 30.0, True
+    clock.advance(40)
+    wallet.clock_offset = 29.0
+    relay.stall_opens = 1
+    relay.slow_opens = [9.0]
+    relay.eose_delays = [9.0]
+    p, res = _pay(be, wallet)
+    assert relay.publishes_of("pay_invoice") == 1 and wallet.paid_count == 0
+    assert res.outcome is Outcome.UNKNOWN
+
+
+def test_no_second_try_when_too_little_time_is_left_before_the_publish_by(w):
+    clock, wallet, relay, be = w
+    be._drop()
+    be.publish_margin = 15.0                       # publish by 15 s after signing
+    relay.stall_opens = 1                          # 10 s gone, 1.5 s pause: 3.5 s left
+    before = len(relay.connections)
+    start = clock.m
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.FAILURE and "Nothing was sent" in res.error
+    assert len(relay.connections) == before + 1
+    assert clock.m - start == pytest.approx(CONNECT_TIMEOUT)
+    assert relay.publishes_of("pay_invoice") == 0
+
+
+def test_a_read_only_request_has_no_publish_by(w):
+    clock, wallet, relay, be = w
+    assert be._publish_by(be._request_event("get_balance", {})) is None
+    ev = be._request_event("pay_invoice", {"invoice": "x"}, expires=True)
+    assert be._publish_by(ev) == pytest.approx(clock.m + _publish_by(be))
+
+
+def test_a_stalled_handshake_on_a_balance_read_still_answers_first_time(w):
+    clock, wallet, relay, be = w
+    be._drop()
+    relay.stall_opens = 1
+    kinds = _exchanges(be)
+    assert be.balance() == 1_000_000
+    assert be.last_error == "" and kinds == ["result"]
+
+
+def test_a_read_with_the_relay_down_makes_three_connection_tries_not_four(w):
+    """A read-only call is already asked twice; the second ask gets no extra
+    fresh connection of its own."""
+    clock, wallet, relay, be = w
+    be._drop()
+    relay.stall_opens = 10
+    before = len(relay.connections)
+    start = clock.m
+    assert be.balance() is None
+    assert len(relay.connections) == before + 3
+    assert clock.m - start == pytest.approx(3 * CONNECT_TIMEOUT + be.fresh_retry_pause)
 
 
 # --------------------------------------------------------------------------- #

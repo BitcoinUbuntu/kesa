@@ -17,7 +17,7 @@ from typing import Dict, List, Optional
 
 from kesa.backends import nostr
 from kesa.backends.nwc import KIND_INFO, KIND_REQUEST, KIND_RESPONSE, NwcBackend
-from kesa.backends.relay import RelayError
+from kesa.backends.relay import CONNECT_TIMEOUT, RelayError, RelayRefused
 from kesa.config import Config
 from kesa.models import PreparedPayment
 
@@ -303,6 +303,17 @@ class FakeRelay:
     idle_silent:       with idle_close, the connection goes half-open instead:
                        writes are lost and reads hear nothing (no close, no
                        error) until their timeout passes.
+    stall_opens:       how many of the next connections stall in the
+                       websocket handshake: each takes CONNECT_TIMEOUT
+                       seconds, then fails ("The relay took too long to
+                       answer.")
+    unconfirmed_subs:  how many of the next subscriptions are never
+                       confirmed (no EOSE)
+    slow_opens:        seconds each of the next connections takes to open
+                       (and then opens fine), in order
+    eose_delays:       seconds before each of the next subscriptions is
+                       confirmed, in order
+    refuse_opens:      the relay answers every new connection with a refusal
     """
 
     def __init__(self, clock: FakeClock, wallet: FakeWallet):
@@ -323,6 +334,11 @@ class FakeRelay:
         self.idle_close: Optional[float] = None
         self.idle_closed = 0                          # connections it closed for idling
         self.idle_silent = False
+        self.stall_opens = 0
+        self.unconfirmed_subs = 0
+        self.slow_opens: List[float] = []
+        self.eose_delays: List[float] = []
+        self.refuse_opens = False
         self.extra_events: List[dict] = []            # sent to every new subscription
         # Hostile relay: functions(request_event) -> items pushed to every
         # subscription before the wallet's reply (forged events, junk ...).
@@ -400,10 +416,20 @@ class FakeConnection:
         self.gone = False                             # the relay closed it (idle)
         self.closed_by_client = False
         self.last_used = relay.clock.m
+        self.held: Optional[tuple] = None             # (when, message): a late EOSE
 
     def open(self) -> None:
-        if self.relay.down:
+        r = self.relay
+        if r.down:
             raise RelayError("Couldn't connect to the relay (fake).")
+        if r.refuse_opens:
+            raise RelayRefused("The relay refused the connection.")
+        if r.stall_opens > 0:
+            r.stall_opens -= 1
+            r.clock.advance(CONNECT_TIMEOUT)
+            raise RelayError("The relay took too long to answer.")
+        if r.slow_opens:
+            r.clock.advance(r.slow_opens.pop(0))
         self.closed = False
         self.last_used = self.relay.clock.m
 
@@ -447,7 +473,13 @@ class FakeConnection:
             for ev in stored:
                 if _matches(filt, ev):
                     self.queue.append(["EVENT", sub, ev])
-            if not r.no_eose:
+            if r.unconfirmed_subs > 0:
+                r.unconfirmed_subs -= 1
+            elif r.no_eose:
+                pass
+            elif r.eose_delays:
+                self.held = (r.clock.m + r.eose_delays.pop(0), ["EOSE", sub])
+            else:
                 self.queue.append(["EOSE", sub])
         elif msg[0] == "CLOSE":
             self.subs.pop(msg[1], None)
@@ -488,6 +520,15 @@ class FakeConnection:
                 return self.queue.pop(0)
             if self.closed:
                 raise RelayError("closed")
+            if self.held is not None:
+                at, msg = self.held
+                if r.clock.m + timeout <= at:         # on the deadline: too late
+                    r.clock.advance(timeout)
+                    return None
+                r.clock.advance(max(0.0, at - r.clock.m))
+                self.held = None
+                self.queue.append(msg)
+                continue
             when = r.due(r.clock.t + timeout)
             if when is None:
                 r.clock.advance(timeout)
