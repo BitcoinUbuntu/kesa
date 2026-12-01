@@ -2,7 +2,8 @@
 210…"): the check keeps its count in memory under an id the page made up for
 it, the page asks for it (GET /api/check-progress), and the count is gone once
 the check ends. The count is display only: it never changes what the check
-finds. No network.
+finds. The page sends the check itself (WebKit lets a page that is loading the
+next one ask nothing) and puts the answer in place. No network.
 """
 from __future__ import annotations
 
@@ -127,10 +128,49 @@ def test_the_check_button_carries_the_count_hooks(tmp_path, monkeypatch):
     assert ">Check addresses</button>" in rest
 
 
-def test_the_page_script_asks_for_the_count():
+def _check_script():
     js = serve._APP_JS
-    assert "/api/check-progress?id=" in js and "data-check" in js
-    assert "'Checking '" in js
+    return js.split("function wireCheck(){", 1)[1].split("\n  }\n", 1)[0]
+
+
+def test_the_page_script_asks_for_the_count():
+    js = _check_script()
+    assert "/api/check-progress?id=" in js and "'Checking '" in js
+    assert "misses < 10" in js                       # the asking stops by itself
+
+
+def test_the_page_sends_the_check_itself():
+    # WebKit refuses every request from a page that is loading the next one,
+    # so the check is never a plain form post while the count is asked for:
+    # the page sends it and puts the answer in place.
+    js = _check_script()
+    assert "e.preventDefault()" in js
+    assert "method:'POST'" in js and "new FormData(form)" in js
+    assert "document.open(); document.write(html); document.close();" in js
+    assert "window.location.href=r.url" in js        # a redirect is followed
+    # The plain post is stopped before anything else, so a second click can
+    # never go out as one.
+    handler = js.split("form.addEventListener('submit', function(e){", 1)[1]
+    assert handler.lstrip().startswith("e.preventDefault();")
+    assert "wireCheck();" in serve._APP_JS
+
+
+def test_a_failed_check_is_never_sent_again_by_itself():
+    # The server may be checking already: a second full check would ask every
+    # payee's server twice. The button comes back with the usual line instead.
+    js = _check_script()
+    assert ".submit" not in js.replace("'submit'", "")
+    assert ".catch(function(){ finish(); failed(); })" in js
+    # An answer that couldn't be put in place never leaves a blank page.
+    assert "if(!form.isConnected){ window.location.reload(); return; }" in js
+    assert "Couldn’t check the addresses right now. Sending checks them too." in js
+
+
+def test_other_busy_forms_are_unchanged():
+    busy = serve._APP_JS.split("function wireBusy(){", 1)[1].split("\n  }\n", 1)[0]
+    assert "check-progress" not in busy and "preventDefault(); return;" in busy
+    # Check addresses gets the plain busy button only where it can't count.
+    assert "form.hasAttribute('data-check') && canCheck(form)" in busy
 
 
 # --------------------------------------------------------------------------- #
@@ -189,9 +229,12 @@ def test_the_count_over_the_app(app, monkeypatch):
     answer = {}
 
     def post():
+        # Shaped like the page's own fetch: Origin, Sec-Fetch-Site, charset.
         req = urllib.request.Request(base + "/review", data=body, method="POST",
-                                     headers={"Content-Type":
-                                              "application/x-www-form-urlencoded"})
+                                     headers={"Content-Type": "application/x-www-form-"
+                                              "urlencoded;charset=UTF-8",
+                                              "Origin": base, "Sec-Fetch-Site": "same-origin",
+                                              "Sec-Fetch-Mode": "cors"})
         with urllib.request.urlopen(req, timeout=30) as r:
             answer["status"], answer["page"] = r.status, r.read().decode("utf-8")
 

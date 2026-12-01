@@ -1825,57 +1825,97 @@ _APP_JS = r"""(function(){
 
   // A form that waits on the wallet (data-busy): one submit per click, and
   // its button says what is happening until the answer comes.
+  // (Check addresses has its own, below, wherever the browser can run it.)
   function wireBusy(){
     Array.prototype.forEach.call(document.querySelectorAll('form[data-busy]'), function(form){
+      if(form.hasAttribute('data-check') && canCheck(form)) return;
       var btn=form.querySelector('button[type="submit"]'), label=btn ? btn.textContent : '';
-      var sent=false, timer=null;
+      var sent=false;
       form.addEventListener('submit', function(e){
         if(sent){ e.preventDefault(); return; }
         sent=true;
         if(btn){ btn.textContent=form.getAttribute('data-busy'); btn.disabled=true; }
-        if(form.hasAttribute('data-check')) timer=countChecks(form, btn);
       });
       window.addEventListener('pageshow', function(e){     // back to a kept page
-        if(e.persisted){
-          sent=false; if(timer){ timer.stopped=true; clearTimeout(timer.id); timer=null; }
-          if(btn){ btn.textContent=label; btn.disabled=false; }
-        }
+        if(e.persisted){ sent=false; if(btn){ btn.textContent=label; btn.disabled=false; } }
       });
     });
   }
 
-  // Check addresses (data-check): the form posts as ever; while the page
-  // waits for the answer, the button counts the lookups up. The count is
-  // asked for under an id made here for this one check. No count (an old
-  // server, a failed ask) just leaves the button's busy text; ten answers in
-  // a row without one (the check ended, or the load was cancelled) stop the
-  // asking.
-  function countChecks(form, btn){
-    var field=form.querySelector('input[name="check_id"]');
-    if(!btn || !field || !window.crypto || !crypto.getRandomValues || !window.fetch) return null;
-    var b=new Uint8Array(16); crypto.getRandomValues(b);
-    var id=Array.prototype.map.call(b, function(x){ return ('0'+x.toString(16)).slice(-2); }).join('');
-    field.value=id;
-    var timer={id:null, stopped:false}, misses=0;
-    function ask(){
-      if(timer.stopped) return;
-      fetch('/api/check-progress?id='+id, {credentials:'same-origin', cache:'no-store'})
-        .then(function(r){ return r.ok ? r.json() : {}; })
-        .then(function(d){
-          if(d && d.total > 0){
-            misses=0;
-            if(timer.stopped) return;
-            var n=Math.min(d.done+1, d.total);
-            btn.textContent='Checking '+n.toLocaleString('en-US')+' of '+d.total.toLocaleString('en-US')+'…';
-          } else misses++;
-        }, function(){ misses++; })
-        .then(function(){ if(!timer.stopped && misses < 10) timer.id=setTimeout(ask, 1000); });
-    }
-    timer.id=setTimeout(ask, 500);
-    return timer;
+  // Check addresses (data-check): the page sends the check itself and asks
+  // how far it has got while it waits, so the button counts the lookups up
+  // ("Checking 37 of 210…"). A page that is loading the next page may ask
+  // nothing more in WebKit, hence no plain form post here. The answer is the
+  // same Review page, put in place of this one. No count (a failed ask) just
+  // leaves the busy text, and ten asks in a row without one stop the asking.
+  // A browser without what this needs gets the plain form post (data-busy
+  // above). A check that fails is never sent again by itself (the server may
+  // be checking already): the button comes back with the usual line.
+  function canCheck(form){
+    return !!(form.querySelector('button[type="submit"]') && form.querySelector('input[name="check_id"]')
+              && window.fetch && window.FormData && window.URLSearchParams
+              && window.crypto && crypto.getRandomValues);
+  }
+  function wireCheck(){
+    Array.prototype.forEach.call(document.querySelectorAll('form[data-check]'), function(form){
+      if(!canCheck(form)) return;
+      var btn=form.querySelector('button[type="submit"]'), field=form.querySelector('input[name="check_id"]');
+      var label=btn.textContent, sent=false;
+      function failed(){
+        // The answer came but couldn't be put in place (this page is gone):
+        // show it again as it was, never a blank page.
+        if(!form.isConnected){ window.location.reload(); return; }
+        sent=false; field.value=''; btn.textContent=label; btn.disabled=false;
+        var row=form.parentNode, box=row.parentNode;          // the actions row, its card
+        if(box.querySelector('p[data-check-failed]')) return;
+        var p=document.createElement('p'); p.className='status'; p.setAttribute('data-check-failed','');
+        var dot=document.createElement('span'); dot.className='dot bad'; p.appendChild(dot);
+        p.appendChild(textNode('Couldn’t check the addresses right now. Sending checks them too.'));
+        box.insertBefore(p, row.nextSibling);
+      }
+      form.addEventListener('submit', function(e){
+        e.preventDefault();
+        if(sent) return;
+        sent=true;
+        btn.textContent=form.getAttribute('data-busy'); btn.disabled=true;
+        var b=new Uint8Array(16); crypto.getRandomValues(b);
+        var id=Array.prototype.map.call(b, function(x){ return ('0'+x.toString(16)).slice(-2); }).join('');
+        field.value=id;
+        var body=new URLSearchParams(new FormData(form)), done=false, timer=null, misses=0;
+        function ask(){
+          if(done) return;
+          fetch('/api/check-progress?id='+id, {credentials:'same-origin', cache:'no-store'})
+            .then(function(r){ return r.ok ? r.json() : {}; })
+            .then(function(d){
+              if(done) return;
+              if(d && d.total > 0){
+                misses=0;
+                var n=Math.min(d.done+1, d.total);
+                btn.textContent='Checking '+n.toLocaleString('en-US')+' of '+d.total.toLocaleString('en-US')+'…';
+              } else misses++;
+            }, function(){ misses++; })
+            .then(function(){ if(!done && misses < 10) timer=setTimeout(ask, 1000); });
+        }
+        function finish(){ done=true; clearTimeout(timer); }
+        timer=setTimeout(ask, 500);
+        fetch(form.getAttribute('action'), {method:'POST', body:body, credentials:'same-origin',
+                                            cache:'no-store'})
+          .then(function(r){
+            if(r.redirected){ finish(); window.location.href=r.url; return; }
+            return r.text().then(function(html){
+              finish();
+              document.open(); document.write(html); document.close();
+            });
+          })
+          .catch(function(){ finish(); failed(); });
+      });
+      window.addEventListener('pageshow', function(e){     // back to a kept page
+        if(e.persisted){ sent=false; btn.textContent=label; btn.disabled=false; }
+      });
+    });
   }
 
-  wireSetup(); wireChangePassword(); wireRemoveWallet(); wireBuilder(); wireHelp(); wireAnchors(); wireBusy();
+  wireSetup(); wireChangePassword(); wireRemoveWallet(); wireBuilder(); wireHelp(); wireAnchors(); wireBusy(); wireCheck();
 })();
 """
 
