@@ -18,6 +18,20 @@ while Kesa is in alpha (0.x), any release may change how things work.
   relative `key_file` is now read from `kesa.toml`'s folder, not the current one, and one
   naming another computer (`\\server\share\...`) is refused. If you once used
   `kesa key set --key-file`, the app now uses that file: Settings shows its path.
+- **NWC: a relay that stalls once no longer fails the payment.** When a new connection to
+  the wallet's relay stalled or dropped before the payment request went out ("The relay
+  took too long to answer. Nothing was sent."), the row failed. Kesa now tries once more
+  on another new connection, only before the request is sent and only while there's time
+  for the wallet to accept it. A relay that refuses outright isn't asked again. Nothing
+  can be sent twice: the retry happens before anything is sent.
+- **The wait between payments counts down.** The live report showed "Waiting 40 s…" for
+  the whole wait, so it looked stuck. The seconds now count down in the report's header
+  and on the row.
+- **Check addresses counts up.** On Review, the button now shows how far the check has got
+  ("Checking 37 of 210…"), so a big batch no longer looks stuck. After the check, the
+  page keeps Review's own address: Reload shows Review as it was before the check, and
+  Back goes to the page before Review. A check that fails says so and isn't repeated by
+  itself.
 
 ## 0.1.1 (alpha) – 2026-12-01
 
