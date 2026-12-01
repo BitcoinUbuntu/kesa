@@ -1828,16 +1828,51 @@ _APP_JS = r"""(function(){
   function wireBusy(){
     Array.prototype.forEach.call(document.querySelectorAll('form[data-busy]'), function(form){
       var btn=form.querySelector('button[type="submit"]'), label=btn ? btn.textContent : '';
-      var sent=false;
+      var sent=false, timer=null;
       form.addEventListener('submit', function(e){
         if(sent){ e.preventDefault(); return; }
         sent=true;
         if(btn){ btn.textContent=form.getAttribute('data-busy'); btn.disabled=true; }
+        if(form.hasAttribute('data-check')) timer=countChecks(form, btn);
       });
       window.addEventListener('pageshow', function(e){     // back to a kept page
-        if(e.persisted){ sent=false; if(btn){ btn.textContent=label; btn.disabled=false; } }
+        if(e.persisted){
+          sent=false; if(timer){ timer.stopped=true; clearTimeout(timer.id); timer=null; }
+          if(btn){ btn.textContent=label; btn.disabled=false; }
+        }
       });
     });
+  }
+
+  // Check addresses (data-check): the form posts as ever; while the page
+  // waits for the answer, the button counts the lookups up. The count is
+  // asked for under an id made here for this one check. No count (an old
+  // server, a failed ask) just leaves the button's busy text; ten answers in
+  // a row without one (the check ended, or the load was cancelled) stop the
+  // asking.
+  function countChecks(form, btn){
+    var field=form.querySelector('input[name="check_id"]');
+    if(!btn || !field || !window.crypto || !crypto.getRandomValues || !window.fetch) return null;
+    var b=new Uint8Array(16); crypto.getRandomValues(b);
+    var id=Array.prototype.map.call(b, function(x){ return ('0'+x.toString(16)).slice(-2); }).join('');
+    field.value=id;
+    var timer={id:null, stopped:false}, misses=0;
+    function ask(){
+      if(timer.stopped) return;
+      fetch('/api/check-progress?id='+id, {credentials:'same-origin', cache:'no-store'})
+        .then(function(r){ return r.ok ? r.json() : {}; })
+        .then(function(d){
+          if(d && d.total > 0){
+            misses=0;
+            if(timer.stopped) return;
+            var n=Math.min(d.done+1, d.total);
+            btn.textContent='Checking '+n.toLocaleString('en-US')+' of '+d.total.toLocaleString('en-US')+'…';
+          } else misses++;
+        }, function(){ misses++; })
+        .then(function(){ if(!timer.stopped && misses < 10) timer.id=setTimeout(ask, 1000); });
+    }
+    timer.id=setTimeout(ask, 500);
+    return timer;
   }
 
   wireSetup(); wireChangePassword(); wireRemoveWallet(); wireBuilder(); wireHelp(); wireAnchors(); wireBusy();
@@ -4464,9 +4499,11 @@ def render_review_page(csv_text: str, plan: Plan, *, fee_buffer: int,
     actions = []
     if not complete and not checked and not exclude and plan.to_pay and not run_in_flight:
         actions.append(
-            '<form method="post" action="/review" style="display:inline">'
+            '<form method="post" action="/review" style="display:inline" '
+            'data-busy="Checking addresses…" data-check>'
             f'<textarea name="payout_csv" hidden>{esc_csv}</textarea>'
             '<input type="hidden" name="resolve" value="1">'
+            '<input type="hidden" name="check_id" value="">'
             f'{_builder_state_fields(builder_state)}'
             '<button class="btn ghost" type="submit">Check addresses</button></form>')
     if edit_form:
@@ -4513,16 +4550,61 @@ def render_review_page(csv_text: str, plan: Plan, *, fee_buffer: int,
 _CHECKED_LOOKUPS = CheckedLookups()
 
 
+class CheckProgress:
+    """How far each Check addresses in flight has got, for the waiting Review
+    page's button only ("Checking 37 of 210…"). Kept in memory under an id the
+    page made up for that one check; dropped when the check ends. A count
+    decides nothing: an unknown id or a full table just means no count."""
+
+    _ID_RE = re.compile(r"[0-9a-f]{32}")
+    MAX_CHECKS = 16
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._counts: Dict[str, Tuple[int, int]] = {}
+
+    def start(self, check_id: str) -> bool:
+        """Begin counting under ``check_id``; False (no count) for a bad or
+        taken id, or when too many checks are counted already."""
+        if not self._ID_RE.fullmatch(check_id or ""):
+            return False
+        with self._lock:
+            if check_id in self._counts or len(self._counts) >= self.MAX_CHECKS:
+                return False
+            self._counts[check_id] = (0, 0)
+            return True
+
+    def tell(self, check_id: str, done: int, total: int) -> None:
+        with self._lock:
+            if check_id in self._counts:
+                self._counts[check_id] = (done, total)
+
+    def finish(self, check_id: str) -> None:
+        with self._lock:
+            self._counts.pop(check_id, None)
+
+    def get(self, check_id: str) -> Optional[Tuple[int, int]]:
+        with self._lock:
+            return self._counts.get(check_id or "")
+
+
+_CHECK_PROGRESS = CheckProgress()
+
+
 def _address_check(rows: List[PayoutRow], prior: Dict[str, ResultRecord],
                    conn: Dict[str, object],
-                   lookups: Optional[CheckedLookups] = None) -> Optional[Dict[str, str]]:
+                   lookups: Optional[CheckedLookups] = None,
+                   progress: Optional[Callable[[int, int], None]] = None
+                   ) -> Optional[Dict[str, str]]:
     """Look up each address still to be sent (paid, held and moved rows are
     never looked up): {row key: why it won't be sent}, or None when the check
     could not run. Read-only; the backend gets NO key - LUD-16 lookups are
     public - and an API URL off the allowlist never drives a call.
 
     Its successful lookups are kept in ``lookups`` (this process's memory) for
-    the send to reuse while fresh; a failed one drops any kept for it."""
+    the send to reuse while fresh; a failed one drops any kept for it.
+
+    ``progress(done, total)`` is told the rows done so far (display only)."""
     api_url = str(conn["api_url"] or DEFAULT_API_URL)
     if not backends.api_url_ok(api_url):
         return None
@@ -4530,8 +4612,14 @@ def _address_check(rows: List[PayoutRow], prior: Dict[str, ResultRecord],
                  backend=str(conn["backend"] or "blink"))
     backend = None
     try:
+        if progress is not None:
+            try:
+                progress(0, len(rows))
+            except Exception:
+                pass                # a display hook never stops a check
         backend = backends.build_backend(cfg)
-        plan = build_plan(rows, backend=backend, resolve=True, prior=prior)
+        plan = build_plan(rows, backend=backend, resolve=True, prior=prior,
+                          progress=progress)
         try:
             # Only rows this check really looked up count; the backend's own
             # record says which exact address strings were asked and answered.
@@ -4564,8 +4652,13 @@ def handle_review(form: Dict[str, List[str]], config_path: str | Path,
                   prefs: Optional[Dict[str, object]] = None, *,
                   busy_path: Optional[Path] = None, error: str = "",
                   lookups: Optional[CheckedLookups] = None,
-                  review_url: Optional[List[str]] = None) -> Tuple[int, str]:
+                  review_url: Optional[List[str]] = None,
+                  check_progress: Optional[Callable[[int, int], None]] = None
+                  ) -> Tuple[int, str]:
     """Render the review-and-confirm screen for a posted payout CSV.
+
+    ``check_progress(done, total)``: told how far Check addresses has got
+    (display only, for the waiting page's button).
 
     ``review_url``: for "Pay these people again", the new payout's own Review
     address is appended when it has one, for the route to redirect to.
@@ -4678,7 +4771,7 @@ def handle_review(form: Dict[str, List[str]], config_path: str | Path,
         # Check addresses: read-only LUD-16 lookups of the recipients' public
         # endpoints (no key is used, nothing is sent). Rows that fail are shown
         # as won't-be-sent, and the send excludes exactly them.
-        found = _address_check(rows, prior, conn, lookups)
+        found = _address_check(rows, prior, conn, lookups, progress=check_progress)
         if found is None:
             check_failed = True
         else:
@@ -6164,6 +6257,11 @@ def make_handler(results_path: Optional[str | Path],
                     notice=current_draft_notice(config_path, back="home",
                                                 busy=self._busy_path()),
                     attention=attention_line(config_path, busy=self._busy_path())))
+            elif path == "/api/check-progress":
+                # How far a Check addresses in flight has got (display only).
+                cid = (query.get("id") or [""])[0]
+                got = _CHECK_PROGRESS.get(cid)
+                self._send_json(200, {"done": got[0], "total": got[1]} if got else {})
             elif path == "/runs":
                 self._send_html(200, render_runs_page(
                     config_path, prefs, busy=self._busy_path(),
@@ -6342,8 +6440,19 @@ def make_handler(results_path: Optional[str | Path],
                     return
                 busy = run_manager.results_path if run_manager.is_running() else None
                 again: List[str] = []
-                status, page = handle_review(form, config_path, current_key_file(), self._prefs(),
-                                             busy_path=busy, review_url=again)
+                # Check addresses: the waiting page asks for the count under
+                # the id it sent (GET /api/check-progress).
+                cid = (form.get("check_id") or [""])[0]
+                counted = (form.get("resolve") or [""])[0] == "1" and _CHECK_PROGRESS.start(cid)
+                try:
+                    status, page = handle_review(
+                        form, config_path, current_key_file(), self._prefs(),
+                        busy_path=busy, review_url=again,
+                        check_progress=((lambda d, t: _CHECK_PROGRESS.tell(cid, d, t))
+                                        if counted else None))
+                finally:
+                    if counted:
+                        _CHECK_PROGRESS.finish(cid)
                 if status == 200 and again:
                     self._redirect(again[0])      # the new payout's own Review
                 else:
