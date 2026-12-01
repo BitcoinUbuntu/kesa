@@ -9,7 +9,7 @@ runs on your computer.
 
 *Kesa* is from Igbo *késà*, "to share out widely". Say it KEH-sa.
 
-> **Early alpha (v0.1.0): use with caution.** Kesa moves real money, and a Lightning
+> **Early alpha (v0.1.1): use with caution.** Kesa moves real money, and a Lightning
 > payment can't be reversed. Start with small amounts and check your wallet after each
 > run. Kesa is provided "as is", without warranty of any kind, under the
 > [MIT licence](https://github.com/BitcoinUbuntu/kesa/blob/main/LICENSE): you use it at your own risk.
@@ -114,7 +114,7 @@ You can check the download first: compare its SHA-256 with `SHA256SUMS.txt` on t
 release.
 
 ```powershell
-Get-FileHash .\Kesa-0.1.0-setup.exe -Algorithm SHA256
+Get-FileHash .\Kesa-0.1.1-setup.exe -Algorithm SHA256
 ```
 
 Kesa opens in its own window. It needs Microsoft Edge WebView2, which Windows 10 and 11

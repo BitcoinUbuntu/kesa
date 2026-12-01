@@ -138,7 +138,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          v="${GITHUB_REF_NAME#v}"
+          url="https://github.com/$GITHUB_REPOSITORY"
+          cat > notes.md <<EOF
+          Pay many people over Lightning, from your own wallet (NWC or Blink). **Alpha: start with small amounts.**
+
+          **Windows:** download \`Kesa-$v-setup.exe\` below and run it. It isn't code-signed yet, so Windows SmartScreen will warn: click **More info**, then **Run anyway**.
+          **Mac and Linux:** \`pip install kesa\` (see the [README]($url#install)).
+
+          What's in it: [CHANGELOG]($url/blob/$GITHUB_REF_NAME/CHANGELOG.md).
+
+          Check your download: compare its SHA-256 with \`SHA256SUMS.txt\`, or run \`gh attestation verify Kesa-$v-setup.exe --repo $GITHUB_REPOSITORY\`.
+          EOF
           gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --draft --prerelease --title "Kesa $GITHUB_REF_NAME (alpha)" \
-            --notes "Alpha. Unsigned: Windows SmartScreen will warn - see the README. Check the SHA-256 sums in SHA256SUMS.txt, or verify with: gh attestation verify <file> --repo $GITHUB_REPOSITORY"
+            --notes-file notes.md

@@ -17,7 +17,7 @@ pip install --require-hashes --no-deps --no-build-isolation -r packaging\build-r
 pip install --no-deps --no-build-isolation -e .
 python -m pytest -q                                        # the offline test suite
 pyinstaller --noconfirm --clean packaging\kesa.spec        # -> dist\Kesa\KesaApp.exe + kesa.exe
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.0 packaging\kesa.iss   # -> dist\installer\
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=0.1.1 packaging\kesa.iss   # -> dist\installer\
 ```
 
 What's in `packaging/`:

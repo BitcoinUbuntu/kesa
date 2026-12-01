@@ -3,6 +3,14 @@
 All notable changes to Kesa. Versions follow [semantic versioning](https://semver.org/);
 while Kesa is in alpha (0.x), any release may change how things work.
 
+## 0.1.1 (alpha) – 2026-12-01
+
+- **NWC: a payment after a long wait no longer fails.** On a run with a wait between
+  payments, the wallet's relay could close the connection while Kesa sat idle, and the
+  next payment failed with "The relay closed the connection. Nothing was sent." Kesa now
+  replaces a connection that has been idle, and retries once on a fresh one, before it
+  sends. Nothing was ever sent twice: a payment that failed this way never went out.
+
 ## 0.1.0 (alpha) – 2026-11-30
 
 The first public release.
