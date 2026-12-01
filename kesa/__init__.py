@@ -9,8 +9,8 @@ connection string), which can spend.
 
 # The one place the version is set (pyproject.toml reads it). Bump it for a
 # release and tag that commit vX.Y.Z. The app shows it beside the stage.
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
-# The release stage the app shows top right ("Alpha · v0.1.1"). Alpha while it
+# The release stage the app shows top right ("Alpha · v0.1.2"). Alpha while it
 # is a work in progress, public or not; change it here only.
 __stage__ = "alpha"

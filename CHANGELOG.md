@@ -3,7 +3,7 @@
 All notable changes to Kesa. Versions follow [semantic versioning](https://semver.org/);
 while Kesa is in alpha (0.x), any release may change how things work.
 
-## Unreleased
+## 0.1.2 (alpha) – 2026-12-02
 
 - **Remove this wallet.** Settings can now delete the saved wallet connection from this
   computer (beside **Connect a different wallet**), and so can `kesa key remove`. Both ask

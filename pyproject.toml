@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "kesa"
 # The version lives in kesa/__init__.py (__version__) - the app shows it.
 dynamic = ["version"]
-description = "Batch Lightning payouts from your own wallet: a list of recipients in, each one paid. Open source, runs on your computer."
+description = "Batch Lightning payouts from your own wallet."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
