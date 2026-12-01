@@ -511,6 +511,7 @@ def test_which_config_a_command_uses(appdata, monkeypatch):
     (["pay", "p.csv"], "cmd_pay"),
     (["key", "set"], "cmd_key_set"),
     (["key", "rotate"], "cmd_key_rotate"),
+    (["key", "remove"], "cmd_key_remove"),
     (["resolve", "r.csv", "1", "sent"], "cmd_resolve"),
     (["serve"], "cmd_serve"),
 ])
@@ -673,14 +674,16 @@ def test_key_set_without_a_terminal_changes_nothing(appdata, monkeypatch):
     assert key.read_text(encoding="utf-8") == "the app's key"
 
 
-def test_key_file_given_needs_no_config_choice(appdata, monkeypatch):
+@pytest.mark.parametrize("sub, command", [("rotate", "cmd_key_rotate"),
+                                          ("remove", "cmd_key_remove")])
+def test_key_file_given_needs_no_config_choice(appdata, monkeypatch, sub, command):
     _app_config(appdata)
     work = appdata / "work"
     (work / "runs").mkdir(parents=True)
     monkeypatch.chdir(work)
     got = []
-    monkeypatch.setattr(cli, "cmd_key_rotate", lambda args: got.append(args.config) or 0)
-    assert cli.main(["key", "rotate", "--key-file", str(work / "k.enc")]) == 0
+    monkeypatch.setattr(cli, command, lambda args: got.append(args.config) or 0)
+    assert cli.main(["key", sub, "--key-file", str(work / "k.enc")]) == 0
     assert got == [None]
 
 

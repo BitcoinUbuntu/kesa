@@ -264,12 +264,14 @@ Blink (a balance read, nothing sent), then saves the key **encrypted** under tha
 (`kesa.key.enc`) and the wallet ID in `kesa.toml`. With **`--backend nwc`** it asks for an
 NWC connection string instead, checks it with your wallet (what it can do and its
 balance, nothing sent) and saves it encrypted the same way. **`kesa key rotate`** changes
-the password.
+the password. **`kesa key remove`** deletes the saved key from this computer (it asks for
+the password); the key keeps working until you revoke it in your wallet.
 
 ```bash
 kesa key set
 kesa key set --backend nwc
 kesa key rotate
+kesa key remove
 ```
 
 **`kesa resolve`** – after checking your wallet, settle one held row (outcome unknown).
@@ -305,10 +307,11 @@ the current password. **Forgotten it?** Nothing can open the saved key, by desig
 or connection string from your wallet. Only the saved copy is lost; your payouts' records
 stay.
 
-**Disconnecting a wallet:** there is no button for it, on purpose (anyone using your open
-app could otherwise swap in their own wallet). Delete or revoke the connection (or Blink
-API key) in your wallet, which is what stops it spending; then close Kesa and delete
-`kesa.key.enc`. Kesa shows "Not connected".
+**Disconnecting a wallet:** first delete or revoke the connection (or Blink API key) in
+your wallet: that is what stops it spending. Then, in Settings, **Remove this wallet** (it
+asks for the password), or run `kesa key remove`. That deletes the saved copy
+(`kesa.key.enc`) from this computer, and Kesa shows "Not connected". Your payouts' records
+stay.
 
 `kesa.toml` holds the ordinary settings, and Settings or `kesa key set` write it for you.
 Which one a command uses: `--config`, else `kesa.toml` in the current folder, else the

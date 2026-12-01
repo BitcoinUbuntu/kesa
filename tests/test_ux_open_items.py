@@ -370,10 +370,14 @@ def test_wrong_current_password_points_at_the_toggle_not_the_path(tmp_path):
 
 
 def test_docs_say_where_to_find_the_key_file():
-    # "Forgotten your password" and "disconnect a wallet" (the Questions page).
+    # "Forgotten your password" (the Questions page); disconnecting uses
+    # Remove this wallet instead.
     page = render_docs_page("questions", {})
     assert "(Settings shows where it is" not in page          # the old pointer
-    assert page.count("<b>Key file</b> in Settings") == 2
+    assert page.count("<b>Key file</b> in Settings") == 1
+    disconnect = page[page.index('id="disconnect"'):page.index('id="feedback"')]
+    disconnect = " ".join(disconnect.split())
+    assert "Remove this wallet</b>" in disconnect and "kesa key remove" in disconnect
 
 
 def _in_app_help_links(tmp_path):

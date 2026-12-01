@@ -43,6 +43,8 @@ Routes
   POST /api/setup              encrypt the key + save non-secret config (JSON)
   POST /api/change-password    re-encrypt the saved key under a new password (JSON;
                                needs the current one; never while a run sends)
+  POST /api/remove-wallet      delete the saved key file (JSON; needs its password;
+                               never while a run sends)
   POST /api/draft              save the builder's rows as the draft while typing (JSON;
                                never replaces another saved draft without asking)
 
@@ -1216,6 +1218,28 @@ _APP_JS = r"""(function(){
     });
   }
 
+  // Remove this wallet: only the password is sent; the page reloads to Not connected.
+  function wireRemoveWallet(){
+    var btn=$('btn-rw'); if(!btn) return;
+    function say(cls, nodes){ show($('rw-result'), cls, nodes); $('rw-msg').textContent=''; }
+    btn.addEventListener('click', function(){
+      var cur=$('rw_current').value;
+      if(!cur){ return say('err',[textNode('Enter your current password.')]); }
+      $('rw-result').className='result'; clear($('rw-result'));
+      $('rw-msg').textContent='Removing…'; btn.disabled=true;
+      post('/api/remove-wallet', {current_password:cur}).then(function(res){
+        if(res.ok){
+          $('rw_current').value='';
+          window.location='/settings';
+        } else {
+          say('err',[textNode(res.error||'Not removed. Please try again.')]);
+        }
+      }).catch(function(){
+        say('err',[strong('Request failed.'), textNode(' Is the app still running?')]);
+      }).then(function(){ btn.disabled=false; });
+    });
+  }
+
   function wireSetup(){
     if(!$('btn-save')) return;
     function nwc(){ return $('backend').value==='nwc'; }
@@ -1816,7 +1840,7 @@ _APP_JS = r"""(function(){
     });
   }
 
-  wireSetup(); wireChangePassword(); wireBuilder(); wireHelp(); wireAnchors(); wireBusy();
+  wireSetup(); wireChangePassword(); wireRemoveWallet(); wireBuilder(); wireHelp(); wireAnchors(); wireBusy();
 })();
 """
 
@@ -1979,7 +2003,7 @@ def render_settings_page(config_path: str | Path, key_file: str | Path,
         status = '<div class="status"><span class="dot off"></span><b>Not connected</b></div>'
     if Path(key_file).exists():
         # Where the key is saved, out of the way until it's needed (to delete
-        # it after a forgotten password, or to disconnect: docs/questions).
+        # it after a forgotten password: docs/questions).
         status += ('<details class="adv" id="key-file"><summary>Key file</summary>'
                    f'<p class="hint"><code>{_esc(str(key_file))}</code></p></details>')
     if connected and just_connected:
@@ -2082,8 +2106,24 @@ def render_settings_page(config_path: str | Path, key_file: str | Path,
   </div>
   <div id="save-result" class="result"></div>
 """
+    # Remove this wallet: the saved key file deleted (what ``kesa key remove``
+    # does), behind its password. Not a revoke: the hint says so.
+    remove = ("""<details class="reconnect" id="remove-wallet">
+  <summary>Remove this wallet</summary>
+  <p class="hint">Deletes the saved connection from this computer. It keeps working until
+    you revoke it in your wallet.</p>
+  <div class="field">
+    <label for="rw_current">Current password</label>
+    <input type="password" id="rw_current" autocomplete="current-password">
+  </div>
+  <div class="actions">
+    <button class="btn" type="button" id="btn-rw">Remove</button>
+    <span id="rw-msg" class="muted"></span>
+  </div>
+  <div id="rw-result" class="result"></div>
+</details>""" if Path(key_file).exists() else "")
     connect = change_pw + (f'<details class="reconnect"><summary>Connect a different '
-                           f'wallet</summary>{form}</details>' if connected else form)
+                           f'wallet</summary>{form}</details>' if connected else form) + remove
 
     legacy_fee = ""
     if prefs.get("fee_error"):
@@ -2328,8 +2368,9 @@ def handle_change_password(payload: Dict[str, object], key_file: str | Path,
 
 
 def _key_locked(key_file: str | Path, change) -> Tuple[int, dict]:
-    """``change()`` holding the key file's lock, so ``kesa key rotate`` in
-    another window can't interleave its read and write with this one's."""
+    """``change()`` holding the key file's lock, so ``kesa key rotate`` (or
+    ``set``, or ``remove``) in another window can't interleave its read and
+    write with this one's."""
     lock = key_file_lock(Path(key_file))
     try:
         lock.__enter__()
@@ -2381,6 +2422,43 @@ def _change_password(payload: Dict[str, object], key_file: str | Path) -> Tuple[
         res["warning"] = ("Kesa couldn't confirm that only your account can read the key "
                           "file. Check its permissions.")
     return 200, res
+
+
+def handle_remove_wallet(payload: Dict[str, object], key_file: str | Path,
+                         run_manager: Optional["RunManager"] = None) -> Tuple[int, dict]:
+    """Settings' Remove this wallet: the saved key file deleted - what ``kesa key
+    remove`` does. Needs its password (through ``_unlock_key``, so the
+    wrong-password pause and lockout count), holds the key file's lock for the
+    check and the delete, and never happens while a run is sending. Only the
+    saved copy goes: the connection works until it is revoked in the wallet."""
+    if not Path(key_file).exists():        # before the lock: its folder may be gone too
+        return 200, {"ok": False, "error": "No wallet is saved."}
+    if run_manager is None:
+        return _key_locked(key_file, lambda: _remove_wallet(payload, key_file))
+    with run_manager.exclusive() as free:
+        if not free:
+            return 200, {"ok": False, "error": "Kesa is busy: a payout may be sending, or "
+                                               "another change is in progress. Try again in "
+                                               "a moment. Nothing changed."}
+        return _key_locked(key_file, lambda: _remove_wallet(payload, key_file))
+
+
+def _remove_wallet(payload: Dict[str, object], key_file: str | Path) -> Tuple[int, dict]:
+    if not Path(key_file).exists():
+        return 200, {"ok": False, "error": "No wallet is saved."}
+    current = str(payload.get("current_password") or "")
+    if not current:
+        return 200, {"ok": False, "error": "Enter your current password."}
+    try:
+        _unlock_key(key_file, current)               # the result is dropped at once
+    except KeystoreError as exc:
+        return 200, {"ok": False, "error": _unlock_refusal(exc, key_file)}
+    try:
+        Path(key_file).unlink()
+    except OSError:
+        return 200, {"ok": False, "error": "The key file couldn't be deleted. Nothing "
+                                           "changed."}
+    return 200, {"ok": True}
 
 
 def handle_connect(payload: Dict[str, object], config_path: str | Path,
@@ -2891,14 +2969,13 @@ it safe. Close Kesa, delete the key file (<b>Key file</b> in Settings shows wher
 open Kesa again and connect with the key or connection string from your wallet. You lose only
 the saved copy, never money: your wallet still has it. Your payouts stay.</p>
 <h2 id="disconnect">How do I disconnect a wallet?</h2>
-<p>There is no &ldquo;disconnect&rdquo; button on purpose: anyone using the open app could
-otherwise wipe your wallet and put theirs in its place. Two steps instead:</p>
 <ol>
   <li><b>In your wallet</b>, delete or revoke the connection (an NWC connection, or a Blink
     API key). This is what stops it ever spending again.</li>
-  <li><b>In Kesa</b>, close it and delete <code>kesa.key.enc</code> (<b>Key file</b> in Settings
-    shows where it is).
-    Kesa then shows <b>Not connected</b>. Your payouts and their records stay.</li>
+  <li><b>In Kesa</b>, open <a href="/settings">Settings</a> &rarr; <b>Remove this
+    wallet</b> and enter your password. That deletes the saved copy from this computer, and
+    Kesa shows <b>Not connected</b>. Your payouts and their records stay. On the command
+    line, <code>kesa key remove</code> does the same.</li>
 </ol>
 <h2 id="feedback">How do I report a bug or ask for a feature?</h2>
 <p>On GitHub: <code>github.com/BitcoinUbuntu/kesa/issues</code> (copy it into your browser),
@@ -6351,6 +6428,9 @@ def make_handler(results_path: Optional[str | Path],
             elif path == "/api/change-password":
                 self._handle_json_post(
                     lambda payload: handle_change_password(payload, key_file, run_manager))
+            elif path == "/api/remove-wallet":
+                self._handle_json_post(
+                    lambda payload: handle_remove_wallet(payload, key_file, run_manager))
             elif path == "/api/import-kind":
                 self._handle_json_post(
                     lambda payload: handle_import_kind(payload, config_path,

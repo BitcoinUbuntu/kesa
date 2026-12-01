@@ -504,6 +504,25 @@ def rotate_keyfile(path: Path, old_password: str, new_password: str) -> bool:
             cred = None
 
 
+def remove_keyfile(path: Path, password: str) -> None:
+    """Delete the saved key file, after its password opens it.
+
+    Fail-closed: a wrong password (or a file that can't be opened) raises
+    KeystoreError and the file stays. Holds the key file's lock, so Settings or
+    ``kesa key set`` can't write a new key in between the check and the delete.
+    This only removes the saved copy: the connection keeps working until it is
+    revoked in the wallet.
+    """
+    path = Path(path)
+    with key_file_lock(path):
+        read_credential(path, password)     # raises before anything is deleted
+        try:
+            path.unlink()
+        except OSError as exc:
+            raise KeystoreError(f"Could not delete key file {path}: "
+                                f"{exc.strerror or exc}") from exc
+
+
 def default_key_path(config_path: Optional[str] = None) -> Path:
     """Where the encrypted key file lives: beside the config file if one was
     given, else ``kesa.key.enc`` in the CWD."""

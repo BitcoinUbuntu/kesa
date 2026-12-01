@@ -3,6 +3,13 @@
 All notable changes to Kesa. Versions follow [semantic versioning](https://semver.org/);
 while Kesa is in alpha (0.x), any release may change how things work.
 
+## Unreleased
+
+- **Remove this wallet.** Settings can now delete the saved wallet connection from this
+  computer (beside **Connect a different wallet**), and so can `kesa key remove`. Both ask
+  for the password, and the app never does it while a payout is sending. It isn't a revoke:
+  the connection keeps working until you revoke it in your wallet.
+
 ## 0.1.1 (alpha) – 2026-12-01
 
 - **NWC: a payment after a long wait no longer fails.** On a run with a wait between

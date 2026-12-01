@@ -34,9 +34,10 @@ from .config import (DEFAULT_API_URL, DEFAULT_CONFIG_NAME, Config, ConfigError,
 from .csv_io import (RESULTS_AS_PAYOUT_MESSAGE, CsvError, check_new_rows, load_results,
                      parse_payouts)
 from .keepawake import keep_awake
-from .keystore import (MIN_PASSWORD_LENGTH, Credential, KeystoreError, default_key_path,
-                       key_file_lock,
-                       read_credential, rotate_keyfile, write_credential)
+from .keystore import (KEY_FILE_BUSY, MIN_PASSWORD_LENGTH, WRONG_PASSWORD, Credential,
+                       KeystoreError, default_key_path, key_file_lock,
+                       read_credential, remove_keyfile, rotate_keyfile,
+                       write_credential)
 from .planner import format_plan
 from .report import report_path_for
 from .runlock import RUN_MUTEX, windows_mutex
@@ -128,6 +129,16 @@ def build_parser() -> argparse.ArgumentParser:
     keyrotate.add_argument("--config", metavar="PATH",
                            help="config file whose directory the default key "
                                 "file sits beside")
+    keyremove = keysub.add_parser(
+        "remove",
+        help="delete the saved key from this computer (asks for its password; "
+             "revoke it in your wallet too)")
+    keyremove.add_argument("--key-file", metavar="PATH",
+                           help="encrypted key file to delete "
+                                "(default: the one a send unlocks)")
+    keyremove.add_argument("--config", metavar="PATH",
+                           help="config file whose key file to delete (default: kesa.toml "
+                                "here)")
 
     resolve = sub.add_parser(
         "resolve",
@@ -747,6 +758,58 @@ def cmd_key_rotate(args) -> int:
     return 0
 
 
+def cmd_key_remove(args) -> int:
+    """Delete the saved key file, as Settings' Remove this wallet does: its
+    password first, so a stray command can't wipe it."""
+    given = getattr(args, "key_file", None)
+    if given:
+        path = Path(given)
+    else:
+        # The file a send would unlock (KESA_KEY_FILE, else key_file in kesa.toml,
+        # else beside the config). A settings file that can't be read is never
+        # guessed past.
+        config_path = Path(getattr(args, "config", None) or DEFAULT_CONFIG_NAME)
+        try:
+            saved = flatten_settings(load_settings_file(config_path))
+        except ConfigError as exc:
+            print(f"error: {exc}. Fix it first, or give --key-file; nothing removed.",
+                  file=sys.stderr)
+            return 2
+        path = configured_key_file(saved, str(config_path))
+
+    if not path.exists():
+        print(f"error: no saved key at {path}; nothing removed.", file=sys.stderr)
+        return 2
+
+    print(f"  Removing the saved key: {path}")
+    print("  It keeps working until you revoke it in your wallet.")
+    password = getpass.getpass("  Password: ")
+    try:
+        # Fail-closed: a wrong password raises before anything is deleted.
+        remove_keyfile(path, password)
+    except KeystoreError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        print("  Nothing was removed.", file=sys.stderr)
+        if str(exc) not in (WRONG_PASSWORD, KEY_FILE_BUSY):
+            # A damaged file never opens: the forgotten-password route.
+            print("  If you no longer need it, delete the file by hand.", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"error: the key file {path} could not be removed "
+              f"({exc.strerror or exc}); nothing removed.", file=sys.stderr)
+        return 2
+    finally:
+        password = None
+
+    print(f"  Removed: {path}")
+    # The app always uses the key file beside its config: say so when that one
+    # is still there (a --key-file, KESA_KEY_FILE or key_file setting elsewhere).
+    app_key = default_key_path(getattr(args, "config", None))
+    if app_key.exists() and os.path.realpath(app_key) != os.path.realpath(path):
+        print(f"  Note: another saved key is still at {app_key}.")
+    return 0
+
+
 def _plain(s: str) -> str:
     """CSV-derived text with control characters (ANSI escapes etc.) removed, so a
     crafted address cannot make one row look like another on the terminal."""
@@ -870,12 +933,14 @@ def _use_app_config(args) -> int:
     args.app_config = False
     if args.command == "app" or not hasattr(args, "config") or args.config:
         return 0
-    # resolve / key rotate with --key-file use no other part of the config.
+    # resolve / key rotate / key remove with --key-file use no other part of
+    # the config.
     # (key set always does: the wallet ID goes into it, and a kesa.toml made
     # here would split this folder's runs from the app's.)
     if getattr(args, "key_file", None) and (
             args.command == "resolve"
-            or (args.command == "key" and getattr(args, "key_command", None) == "rotate")):
+            or (args.command == "key"
+                and getattr(args, "key_command", None) in ("rotate", "remove"))):
         return 0
     try:
         found = cli_config_path(None)
@@ -915,8 +980,11 @@ def main(argv: Optional[List[str]] = None) -> int:
             return cmd_key_set(args)
         if key_command == "rotate":
             return cmd_key_rotate(args)
+        if key_command == "remove":
+            return cmd_key_remove(args)
         print("usage: kesa key set      (encrypt the Blink API key under a password)\n"
-              "       kesa key rotate   (change the password; re-encrypts in place)",
+              "       kesa key rotate   (change the password; re-encrypts in place)\n"
+              "       kesa key remove   (delete the saved key from this computer)",
               file=sys.stderr)
         return 2
     if args.command == "resolve":

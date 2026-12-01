@@ -46,8 +46,9 @@ say.
   password is never stored.
 - **Unlocked only when you type the password, for that step.** Sending unlocks the key in
   memory for that run. "Check with your wallet" on a held row unlocks it to look the
-  payment up (read-only). "It didn't go out", "Give up on it", replacing the saved wallet
-  and changing the password check the password by unlocking it, then drop it at once. A
+  payment up (read-only). "It didn't go out", "Give up on it", replacing or removing the
+  saved wallet and changing the password check the password by unlocking it, then drop it
+  at once. A
   wrong password stops each of these before any connection to the wallet is made.
 - **Never read from anywhere else.** Kesa does not read a key from its settings file
   (`kesa.toml`) or from an environment variable. A settings file that contains one is
@@ -192,12 +193,13 @@ overrides and TLS key logging are all ignored.
   If a copy may have leaked, revoke the key or connection in your wallet.
 - **No password recovery.** Lose the password and you lose access to the saved key. Delete
   `kesa.key.enc` and connect again with a key or connection string from your wallet.
-  Replacing a saved wallet in Settings needs its current password (so someone using your
-  open app can't swap it), which is why a forgotten password means deleting the file by
-  hand.
-- **No disconnect button.** For the same reason, disconnecting is done by hand: revoke the
-  connection or API key in your wallet (that is what stops it spending), then delete
-  `kesa.key.enc` with Kesa closed.
+  Replacing or removing a saved wallet in Settings needs its current password (so someone
+  using your open app can't swap or wipe it), which is why a forgotten password means
+  deleting the file by hand.
+- **Removing a wallet doesn't revoke it.** **Remove this wallet** (or `kesa key remove`)
+  deletes `kesa.key.enc` from this computer. The key or connection keeps working until you
+  revoke it in your wallet, and any other copy of the file still opens with its password.
+  The file is deleted the usual way, not wiped: it was only ever stored encrypted.
 - **Not yet independently audited.** Kesa's own tests and reviews cover these rules, but
   no outside security firm or cryptographer has reviewed it yet. It is alpha software:
   start small.
