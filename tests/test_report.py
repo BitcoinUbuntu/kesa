@@ -197,6 +197,6 @@ def test_run_step_texts_fit_the_status_column():
     from kesa.config import MAX_WAIT_SECONDS
     src = Path(runner.__file__).read_text(encoding="utf-8")
     texts = [t.replace("{wait_seconds}", str(MAX_WAIT_SECONDS))
-             for t in re.findall(r'\b_?show\(idx, f?"([^"]*)"\)', src)]
+             for t in re.findall(r'\b_?show\(idx, f?"([^"]*)"[,)]', src)]
     assert len(texts) >= 5 and "Getting invoice…" in texts
     assert all(len(t) <= 16 for t in texts), texts

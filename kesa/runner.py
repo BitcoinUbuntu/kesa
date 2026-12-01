@@ -42,7 +42,7 @@ from .models import (NO_ANSWER_MARK, HELD_STATUSES, PAYABLE_PRIOR_STATUSES, STAT
                      PayResult, PayoutRow)
 from .planner import (Plan, PlanStopped, build_plan, format_plan, lookup_address,
                       lookup_problem, review_fingerprint, reused_lookup)
-from .report import FEE_NOTE, report_path_for, write_report
+from .report import FEE_NOTE, WaitText, report_path_for, write_report
 
 log = logging.getLogger("kesa.runner")
 
@@ -820,9 +820,12 @@ def _run(
             report_failed[0] = True
             return type(exc).__name__
 
-    def _show(idx: int, text: str) -> None:
+    def _show(idx: int, text: str, until: Optional[float] = None) -> None:
         """Display only: say what this row is waiting on. Writes the report,
-        never the results file."""
+        never the results file. ``until`` (wall clock): when this step ends;
+        the report counts the text's seconds down to it."""
+        if until is not None:
+            text = WaitText(text, until)
         if report_path is not None:
             _report(running=True, working=(idx, text))   # never stops a run
         tell(idx, text)
@@ -1049,7 +1052,8 @@ def _run(
                 _not_payable(idx, item, problem, refresh=True)
                 continue
         if asked_before and wait_seconds:
-            _show(idx, f"Waiting {wait_seconds} s…")
+            # The report counts this down by itself from when it ends.
+            _show(idx, f"Waiting {wait_seconds} s…", until=time.time() + wait_seconds)
             _sleep(wait_seconds, stop)
         if stop.is_set():
             _not_sent_stopped(idx)

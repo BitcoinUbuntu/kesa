@@ -20,6 +20,9 @@ here renders a secret.
 from __future__ import annotations
 
 import html
+import math
+import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -178,9 +181,42 @@ span.st.pending{color:var(--mut)}span.st.pending .dot{background:transparent;bor
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}"""
 
 
-def status_html(label: str, cls: str) -> str:
-    """A row's status: a coloured dot and its word (``_BADGE``'s classes)."""
-    return f'<span class="st {cls}"><span class="dot"></span>{_esc(label)}</span>'
+def status_html(label: str, cls: str, *, label_html: Optional[str] = None) -> str:
+    """A row's status: a coloured dot and its word (``_BADGE``'s classes).
+    ``label_html``: TRUSTED markup in place of the escaped ``label``, kept
+    in one span so the badge's flex gap stays between the dot and the words."""
+    inner = _esc(label) if label_html is None else f"<span>{label_html}</span>"
+    return f'<span class="st {cls}"><span class="dot"></span>{inner}</span>'
+
+
+class WaitText(str):
+    """A run step's text that counts down by itself on the page (the wait
+    between payments, "Waiting 40 s…"). ``until`` is when the wait ends
+    (wall clock, seconds since the epoch); the text's first number is the
+    seconds left. Anywhere else it is the plain text."""
+
+    until: float
+
+    def __new__(cls, text: str, until: float):
+        obj = super().__new__(cls, text)
+        obj.until = float(until)
+        return obj
+
+
+_FIRST_NUMBER = re.compile(r"\d+")
+
+
+def work_html(text: str, now: Optional[float] = None) -> str:
+    """``text`` escaped. For a ``WaitText``, its seconds become the seconds
+    left now, in a span the page's script counts down (``data-until``: the
+    end, in ms since the epoch)."""
+    until = getattr(text, "until", None)
+    m = _FIRST_NUMBER.search(text) if until is not None else None
+    if m is None or not math.isfinite(until):
+        return _esc(text)
+    left = max(0, math.ceil(until - (time.time() if now is None else now)))
+    return (f'{_esc(text[:m.start()])}<span class="k-left" data-until="{int(until * 1000)}">'
+            f'{left}</span>{_esc(text[m.end():])}')
 
 
 _CSS = _FONT_FACES + """
@@ -283,6 +319,7 @@ thead{position:sticky;top:var(--topbar-h,108px);z-index:5}
 .pmeta .pct b{color:var(--ink)}
 .pmeta .k-failed b{color:var(--red)}.pmeta .k-held b{color:var(--amber)}
 .k-work{color:var(--amber)}
+.k-left{font-variant-numeric:tabular-nums}
 .cols th{background:var(--panel);color:var(--mut);font-size:11px;
  font-weight:500;text-align:left;padding:10px 18px;border-bottom:1px solid var(--line)}
 .cols th.r{text-align:right}
@@ -542,15 +579,20 @@ def render_report(records: List[ResultRecord], *, input_name: str, live: bool,
     processed = f'<b>{done}</b> of {s.total} processed'
     work_idx, work_text = (working if (running and working and working[1])
                            else (None, ""))
+    wall = time.time()
     if work_text:
         where = f"Row {work_idx + 1}: " if work_idx is not None else ""
-        processed += f' &middot; <span class="k-work">{_esc(where + work_text)}</span>'
+        processed += (f' &middot; <span class="k-work">{_esc(where)}'
+                      f'{work_html(work_text, wall)}</span>')
 
     body_rows = []
     for i, r in enumerate(records, 1):
         label, cls = _BADGE.get(r.status or "", _BADGE[""])
+        label_html = None
         if work_text and work_idx == i - 1:
             label, cls = work_text, "sending"
+            if isinstance(work_text, WaitText):      # other steps: plain text
+                label_html = work_html(work_text, wall)
         elif r.status == STATUS_UNKNOWN or (r.status == STATUS_SENDING and not running):
             # Beside the app's wallet-check links, plain "Held" is enough.
             has_act = bool(row_actions and i in row_actions)
@@ -583,7 +625,7 @@ def render_report(records: List[ResultRecord], *, input_name: str, live: bool,
         note_html = f'<div class="note">{note}</div>' if has_note else ""
         body_rows.append(
             f'<tr><td class="num">{i}</td>'
-            f'<td class="st-col">{status_html(label, cls)}</td>'
+            f'<td class="st-col">{status_html(label, cls, label_html=label_html)}</td>'
             f'<td class="r amt">{r.row.amount_sats:,}</td>'
             f'<td class="addr">{who}<div class="a" title="{_esc(r.row.address)}">{_addr_html(r.row.address)}</div>'
             f'{note_html}</td>'
@@ -659,6 +701,35 @@ def render_report(records: List[ResultRecord], *, input_name: str, live: bool,
      jumps. The page is this report's own (escaped) render; the parser runs
      no script. Once it is no longer live, it stops. */
   var b=document.body;
+  /* The wait between payments counts down by itself, from its end time
+     (data-until, ms). Each tick looks the spans up afresh: the live update
+     above, or anything else that swaps the page's markup in, may have
+     replaced them; a swap is caught at once, so it never shows an older
+     number. The next tick is timed for when the number changes, so every
+     second lasts a second. With no countdown showing (the wait is over, the
+     run stopped, a saved receipt) it only looks again once a second; a
+     swap, or the page being shown again, wakes it at once. */
+  var count=function(){{
+    var s=document.querySelectorAll('.k-left[data-until]'),i,n,r,t,w=1000;
+    for(i=0;i<s.length;i++){{
+      n=+s[i].getAttribute('data-until');
+      if(!isFinite(n))continue;
+      r=n-Date.now();
+      t=Math.max(0,Math.ceil(r/1000));
+      if(s[i].textContent!==String(t))s[i].textContent=String(t);
+      if(t>0)w=Math.min(w,r-(t-1)*1000+10);
+    }}
+    return Math.max(20,w);
+  }};
+  var timer=0;
+  var counting=function(){{clearTimeout(timer);timer=setTimeout(counting,count());}};
+  counting();
+  if(window.MutationObserver){{
+    new MutationObserver(counting).observe(b,{{childList:true,subtree:true,characterData:true}});
+  }}else{{
+    setInterval(count,250);
+  }}
+  document.addEventListener('visibilitychange',counting);
   if(b.hasAttribute('data-poll')){{
     if(!/^https?:$/.test(location.protocol)){{
       setTimeout(function(){{location.reload();}},2000);
