@@ -314,6 +314,12 @@ class FakeRelay:
     eose_delays:       seconds before each of the next subscriptions is
                        confirmed, in order
     refuse_opens:      the relay answers every new connection with a refusal
+    open_errors:       exceptions the next connections' opens raise, in
+                       order (any type: an OSError or a ValueError from the
+                       socket layer, not only a RelayError)
+    sub_errors:        exceptions for the next subscriptions, in order: the
+                       subscription is never confirmed and the connection's
+                       next read raises the exception instead
     """
 
     def __init__(self, clock: FakeClock, wallet: FakeWallet):
@@ -339,6 +345,8 @@ class FakeRelay:
         self.slow_opens: List[float] = []
         self.eose_delays: List[float] = []
         self.refuse_opens = False
+        self.open_errors: List[BaseException] = []
+        self.sub_errors: List[BaseException] = []
         self.extra_events: List[dict] = []            # sent to every new subscription
         # Hostile relay: functions(request_event) -> items pushed to every
         # subscription before the wallet's reply (forged events, junk ...).
@@ -417,6 +425,7 @@ class FakeConnection:
         self.closed_by_client = False
         self.last_used = relay.clock.m
         self.held: Optional[tuple] = None             # (when, message): a late EOSE
+        self.raise_next: Optional[BaseException] = None   # the next read raises this
 
     def open(self) -> None:
         r = self.relay
@@ -424,6 +433,8 @@ class FakeConnection:
             raise RelayError("Couldn't connect to the relay (fake).")
         if r.refuse_opens:
             raise RelayRefused("The relay refused the connection.")
+        if r.open_errors:
+            raise r.open_errors.pop(0)
         if r.stall_opens > 0:
             r.stall_opens -= 1
             r.clock.advance(CONNECT_TIMEOUT)
@@ -473,7 +484,9 @@ class FakeConnection:
             for ev in stored:
                 if _matches(filt, ev):
                     self.queue.append(["EVENT", sub, ev])
-            if r.unconfirmed_subs > 0:
+            if r.sub_errors:
+                self.raise_next = r.sub_errors.pop(0)
+            elif r.unconfirmed_subs > 0:
                 r.unconfirmed_subs -= 1
             elif r.no_eose:
                 pass
@@ -502,6 +515,9 @@ class FakeConnection:
 
     def recv(self, timeout: float):
         r = self.relay
+        if self.raise_next is not None:
+            exc, self.raise_next = self.raise_next, None
+            raise exc
         if self._idled_out():
             if r.idle_silent:                         # half-open: silence, then a timeout
                 r.clock.advance(timeout)

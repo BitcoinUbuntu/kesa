@@ -15,15 +15,18 @@ nothing is ever published again, whatever the connection does.
 
 from __future__ import annotations
 
+import socket
+
 import pytest
 
 import kesa.runner as runner_mod
-from kesa.backends.relay import CONNECT_TIMEOUT
+from kesa.backends.relay import CONNECT_TIMEOUT, RelayConnection, RelayError, RelayRefused
 from kesa.csv_io import load_results
 from kesa.models import Outcome
 from kesa.runner import run
 
-from nwc_fakes import FakeClock, FakeRelay, FakeWallet, make_backend, world
+from nwc_fakes import (RELAY_URL, FakeClock, FakeRelay, FakeWallet, make_backend,
+                       world)
 from test_nwc_backend import _rows, _runner_backend
 
 NEVER = 10_000.0          # idle_reopen high enough that only the retry can help
@@ -565,3 +568,298 @@ def test_the_wallet_info_is_fetched_on_a_fresh_connection_after_a_wait():
     clock.advance(120)
     assert be.balance() == 1_000_000
     assert relay.idle_closed == 1
+
+
+# --------------------------------------------------------------------------- #
+# Any error on the first fresh try, not only a RelayError                     #
+# --------------------------------------------------------------------------- #
+_NON_RELAY = [OSError("the socket broke"), ValueError("a bad frame")]
+_NON_RELAY_IDS = ["OSError", "ValueError"]
+
+
+@pytest.mark.parametrize("exc", _NON_RELAY, ids=_NON_RELAY_IDS)
+def test_a_non_relay_error_opening_the_first_fresh_try_is_tried_again_and_pays_once(w, exc):
+    clock, wallet, relay, be = w
+    be._drop()
+    relay.open_errors = [exc]
+    before = len(relay.connections)
+    start = clock.m
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.SUCCESS and not res.reconciled
+    assert relay.publishes_of("pay_invoice") == 1 and wallet.paid_count == 1
+    failed, fresh = relay.connections[before:]
+    assert failed.closed_by_client and failed.sent == []
+    assert be._relay is fresh
+    assert clock.m - start >= be.fresh_retry_pause
+
+
+@pytest.mark.parametrize("exc", _NON_RELAY, ids=_NON_RELAY_IDS)
+def test_a_non_relay_error_subscribing_on_the_first_fresh_try_is_tried_again_and_pays_once(
+        w, exc):
+    clock, wallet, relay, be = w
+    be._drop()
+    relay.sub_errors = [exc]
+    before = len(relay.connections)
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.SUCCESS
+    first, second = relay.connections[before:]
+    assert first.closed_by_client
+    assert [m[0] for m in first.sent] == ["REQ"]   # the request never went out on it
+    assert relay.publishes_of("pay_invoice") == 1 and wallet.paid_count == 1
+
+
+def test_a_non_relay_error_on_both_fresh_tries_is_not_sent(w):
+    clock, wallet, relay, be = w
+    be._drop()
+    relay.open_errors = [OSError("one"), ValueError("two")]
+    before = len(relay.connections)
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.FAILURE and "Nothing was sent" in res.error
+    assert "ValueError" in res.error               # the last try's error, by its type only
+    assert len(relay.connections) == before + 2    # once more, no more
+    assert all(c.closed_by_client for c in relay.connections[before:])
+    assert relay.publishes_of("pay_invoice") == 0 and wallet.paid_count == 0
+
+
+# --------------------------------------------------------------------------- #
+# The real RelayConnection against a relay that never finishes the handshake  #
+# --------------------------------------------------------------------------- #
+STALL = 0.2               # the connect limit in these tests (seconds, real time)
+
+
+class _NoTls:
+    """Hands the plain socket back: the websocket handshake is what's tested."""
+
+    def wrap_socket(self, sock, server_hostname=None):
+        return sock
+
+
+def _silent_relay(answer: bytes = b"", *, tls: bool = False):
+    """A real RelayConnection over a local socket pair whose far end accepts
+    the connection, then says ``answer`` (or nothing) and no more."""
+    client, server = socket.socketpair()
+    if answer:
+        server.sendall(answer)
+    opened = []
+
+    def open_socket(host, port, timeout):
+        opened.append((host, port))
+        return client
+    kw = {} if tls else {"tls_context": _NoTls}
+    conn = RelayConnection(RELAY_URL, connect_timeout=STALL, open_socket=open_socket, **kw)
+    return conn, server, opened
+
+
+def _heard(server) -> bytes:
+    """Everything the client wrote, up to its close."""
+    server.settimeout(2.0)                         # only a bound if the test is broken
+    got = b""
+    while True:
+        try:
+            chunk = server.recv(65536)
+        except OSError:                            # a reset ends it too
+            break
+        if not chunk:
+            break
+        got += chunk
+    return got
+
+
+@pytest.mark.parametrize("answer", [b"", b"HTTP/1.1 101 Switching Protocols\r\n"],
+                         ids=["never-answers", "answers-half-then-stalls"])
+def test_the_real_connection_reports_a_stalled_websocket_handshake_as_a_retryable_error(answer):
+    conn, server, opened = _silent_relay(answer)
+    try:
+        with pytest.raises(RelayError) as info:
+            conn.open()
+        # A RelayError that is not a refusal: the NWC backend tries once more.
+        assert not isinstance(info.value, RelayRefused)
+        assert str(info.value) == "The relay took too long to answer."
+        assert opened == [("relay.test", 443)]
+        assert conn.closed and conn._sock is None
+        heard = _heard(server)
+        assert heard.startswith(b"GET /v1 HTTP/1.1\r\n")
+        assert b"upgrade: websocket" in heard.lower()
+    finally:
+        server.close()
+
+
+def test_the_real_connection_reports_a_stalled_tls_handshake_as_a_retryable_error():
+    conn, server, _opened = _silent_relay(tls=True)
+    try:
+        with pytest.raises(RelayError) as info:
+            conn.open()
+        assert not isinstance(info.value, RelayRefused)
+        assert str(info.value).startswith("Couldn't connect to the relay")
+        assert conn.closed and conn._sock is None
+    finally:
+        server.close()
+
+
+def test_the_real_connection_reports_a_refused_upgrade_as_a_refusal():
+    """The other side of the line: a relay that answers the upgrade with a
+    403 said no, and is not asked again."""
+    conn, server, _opened = _silent_relay(
+        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+    try:
+        with pytest.raises(RelayRefused):
+            conn.open()
+        assert conn.closed and conn._sock is None
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("tls", [False, True], ids=["websocket-stall", "tls-stall"])
+def test_a_real_stalled_handshake_then_a_good_relay_pays_exactly_once(w, tls):
+    clock, wallet, relay, be = w
+    be._drop()
+    stalled = []
+
+    def factory(url):
+        if not stalled:                            # the first fresh connection: real, stalls
+            conn, server, _opened = _silent_relay(tls=tls)
+            stalled.append((conn, server))
+            return conn
+        return relay.factory(url)
+    be._relay_factory = factory
+    before = len(relay.connections)
+    start = clock.m
+    try:
+        p, res = _pay(be, wallet)
+        conn, server = stalled[0]
+        assert res.outcome is Outcome.SUCCESS and not res.reconciled
+        assert relay.publishes_of("pay_invoice") == 1 and wallet.paid_count == 1
+        assert len(relay.connections) == before + 1
+        assert be._relay is relay.connections[-1]
+        assert conn.closed and conn._sock is None
+        assert clock.m - start >= be.fresh_retry_pause
+        if not tls:
+            # Only the upgrade request went over the stalled socket: no REQ, no EVENT.
+            heard = _heard(server)
+            assert heard.startswith(b"GET /v1 HTTP/1.1\r\n")
+            assert b'"REQ"' not in heard and b'"EVENT"' not in heard
+    finally:
+        for _conn, server in stalled:
+            server.close()
+
+
+# --------------------------------------------------------------------------- #
+# The wallet's info (read-only, the first thing a new backend asks)           #
+# --------------------------------------------------------------------------- #
+def _fresh_backend():
+    clock, wallet, relay = world()
+    be = make_backend(wallet, relay, clock)
+    assert not be._ready
+    return clock, wallet, relay, be
+
+
+@pytest.mark.parametrize("trouble", ["stall", "unconfirmed", "OSError", "ValueError"])
+def test_the_wallet_info_survives_one_failed_fresh_connection(trouble):
+    clock, wallet, relay, be = _fresh_backend()
+    if trouble == "stall":
+        relay.stall_opens = 1
+    elif trouble == "unconfirmed":
+        relay.unconfirmed_subs = 1
+    elif trouble == "OSError":
+        relay.open_errors = [OSError("the socket broke")]
+    else:
+        relay.sub_errors = [ValueError("a bad frame")]
+    kinds = _exchanges(be)
+    assert be.balance() == 1_000_000
+    assert be.last_error == "" and be._ready
+    assert kinds == ["result", "result"]           # get_info, get_balance: none wasted
+    first, second = relay.connections
+    assert first.closed_by_client
+    assert be._relay is second and not second.closed
+    assert sum(1 for m in second.sent if m[0] == "REQ" and m[1] == "kesa-info") == 1
+
+
+def test_the_wallet_info_read_directly_survives_a_stalled_handshake():
+    clock, wallet, relay, be = _fresh_backend()
+    relay.stall_opens = 1
+    info = be._fetch_info()
+    assert info is not None and info["pubkey"] == wallet.pubkey
+    assert len(relay.connections) == 2
+
+
+def test_the_wallet_info_with_the_relay_down_makes_two_connection_tries():
+    """The info fetch is one request with its one fresh retry; a relay that
+    is down ends the check there (the read-only call after it never runs)."""
+    clock, wallet, relay, be = _fresh_backend()
+    relay.stall_opens = 10
+    start = clock.m
+    assert be.balance() is None
+    assert "Couldn't reach the wallet's relay" in be.last_error
+    assert len(relay.connections) == 2
+    assert all(c.closed_by_client for c in relay.connections)
+    assert clock.m - start == pytest.approx(2 * CONNECT_TIMEOUT + be.fresh_retry_pause)
+    assert relay.published == [] and not be._ready
+
+
+def test_a_first_read_whose_relay_fails_after_the_info_makes_three_fresh_tries_not_four():
+    """The info comes back, then no subscription is confirmed any more: the
+    get_info probe is asked twice, and only its first ask gets the extra
+    fresh connection (the info's own connection, reused, then 3 fresh)."""
+    clock, wallet, relay, be = _fresh_backend()
+    real = be._fetch_info
+
+    def fetch():
+        info = real()
+        relay.no_eose = True
+        return info
+    be._fetch_info = fetch
+    assert be.balance() is None
+    assert "didn't confirm the subscription" in be.last_error
+    assert len(relay.connections) == 1 + 3
+    assert all(c.closed_by_client for c in relay.connections)
+    assert relay.published == []
+
+
+@pytest.mark.parametrize("trouble, leftover", [
+    ("RelayError", "alive"),        # a RelayError leaves no connection: nothing to kill
+    ("ValueError", "alive"),
+    ("ValueError", "dead"),
+])
+def test_after_the_info_fails_twice_the_next_read_still_works(trouble, leftover):
+    """The info fetch's second try fails too; whatever it leaves behind, the
+    next call answers correctly (it may cost a stale-connection check)."""
+    clock, wallet, relay, be = _fresh_backend()
+    relay.stall_opens = 1
+    if trouble == "RelayError":
+        relay.unconfirmed_subs = 1
+    else:
+        relay.sub_errors = [ValueError("a bad frame")]
+    assert be.balance() is None and be.last_error
+    assert relay.published == [] and not be._ready
+    left = be._relay
+    if trouble == "RelayError":
+        assert left is None
+    elif leftover == "dead":
+        assert left is not None                    # else the "dead" case tests nothing
+    if left is not None and leftover == "dead":
+        relay.idle_silent = True
+        left.gone = True                           # half-open: writes lost, reads silent
+    n = len(relay.connections)
+    assert be.balance() == 1_000_000
+    assert be.last_error == "" and be._ready
+    assert relay.publishes_of("get_balance") == 1
+    assert not be._relay.closed and not be._relay.gone
+    if left is not None and leftover == "dead":
+        assert left.closed_by_client and be._relay is not left
+        assert len(relay.connections) == n + 1
+
+
+@pytest.mark.parametrize("trouble", ["RelayError", "ValueError"])
+def test_a_payment_whose_info_fetch_fails_twice_is_not_sent_and_the_next_pays_once(trouble):
+    clock, wallet, relay, be = _fresh_backend()
+    relay.stall_opens = 1
+    if trouble == "RelayError":
+        relay.unconfirmed_subs = 1
+    else:
+        relay.sub_errors = [ValueError("a bad frame")]
+    p, res = _pay(be, wallet)
+    assert res.outcome is Outcome.FAILURE and "Nothing was sent" in res.error
+    assert relay.published == [] and wallet.paid_count == 0
+    p2, res2 = _pay(be, wallet)
+    assert res2.outcome is Outcome.SUCCESS and not res2.reconciled
+    assert relay.publishes_of("pay_invoice") == 1 and wallet.paid_count == 1
