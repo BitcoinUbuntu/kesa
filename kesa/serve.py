@@ -295,10 +295,19 @@ def build_send_backend(password: str, config_path: str | Path,
                         "Connect your wallet again in Settings.")
     finally:
         cred = None
-    if backend_name == "nwc":
-        name = nwc_uri_in_environment()
-        if name:
-            raise SendError(nwc_in_env_message(name))
+    try:
+        # What the command line already required: a Blink send names its wallet.
+        # Without this a missing or unreadable kesa.toml (a typo, or a sync app
+        # holding the file) built a Blink backend with no wallet ID, and nothing
+        # says what Blink does with that (audit, 17 Dec 2026).
+        cfg.require_credentials()
+    except ConfigError as exc:
+        if backend_name == "nwc":
+            # Its own fixed wording (no connection saved, or one in an
+            # environment variable): reconnecting would not fix the second.
+            raise SendError(str(exc))
+        raise SendError("No wallet ID is saved, or your settings file couldn't be read. "
+                        "Connect your wallet again in Settings. Nothing was sent.")
     try:
         backend = backends.build_backend(cfg)
     except Exception:
@@ -4488,7 +4497,7 @@ def render_review_page(csv_text: str, plan: Plan, *, fee_buffer: int,
         held_note = (f'<div class="banner"><b>Nothing to send.</b> '
                      f'{_esc(", ".join(bits))}{_report_link(run_id)}{fix_link}</div>')
         confirm_card = ""
-    elif key_exists:
+    elif key_exists and (backend == "nwc" or wallet_id):
         if backend == "nwc":
             from_line = "From your NWC wallet."
         else:

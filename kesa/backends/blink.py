@@ -228,14 +228,16 @@ def _pick_wallet(data: Any, wallet_id: Optional[str]) -> Optional[Dict[str, Any]
     held row for resending (docs/security.md: only the wallet that sent a
     payment can say it didn't go out). The configured wallet must also be the
     BTC one: a USD wallet's balance is in cents, which Kesa would read as sats,
-    and Blink would pay from it by converting dollars. With no ID (config
-    requires one for Blink), the BTC wallet."""
+    and Blink would pay from it by converting dollars. With no ID, none:
+    every send, check and balance names its wallet (until 17 Dec 2026 the
+    account's BTC wallet was read instead, so a send the app built without an
+    ID still passed its balance check)."""
     wallets = _dig(data, "data", "me", "defaultAccount", "wallets")
     wallets = [w for w in wallets if isinstance(w, dict)] if isinstance(wallets, list) else []
     if wallet_id:
         found = next((w for w in wallets if w.get("id") == wallet_id), None)
         return found if found is not None and found.get("walletCurrency") == "BTC" else None
-    return next((w for w in wallets if w.get("walletCurrency") == "BTC"), None)
+    return None
 
 
 class BlinkBackend(PaymentBackend):

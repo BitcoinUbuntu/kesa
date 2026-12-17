@@ -6,7 +6,8 @@ scope, a refused key) - the way an NWC run already does.
 The refused row keeps its own plain message. Every later row is recorded
 ``failed`` ("Not sent: ...") without any payee's server being asked for an
 invoice, and a resume sends them. A per-payment failure (no route, the payee's
-invoice) or an unknown outcome never stops the run.
+invoice) or a single unknown outcome never stops the run (two in a row do:
+tests/test_wallet_silent_stop.py).
 
 No network: a real BlinkBackend over a fake client (payee servers on GET,
 Blink's GraphQL on POST). ZERO real sends.

@@ -36,7 +36,7 @@ from . import held as held_mod
 from . import runlock
 from .backends import capitalised, wallet_label, wallet_ref
 from .backends.base import Lookup, lookup_is_fresh
-from .models import (NO_ANSWER_MARK, HELD_STATUSES, PAYABLE_PRIOR_STATUSES, STATUS_FAILED, STATUS_GIVEN_UP,
+from .models import (UNKNOWNS_IN_A_ROW, WALLET_SILENT_NOTE, NO_ANSWER_MARK, HELD_STATUSES, PAYABLE_PRIOR_STATUSES, STATUS_FAILED, STATUS_GIVEN_UP,
                      STATUS_MOVED, address_domain, not_tried_note,
                      STATUS_PAID, STATUS_SENDING, STATUS_SKIPPED, STATUS_UNKNOWN, Outcome,
                      PayResult, PayoutRow)
@@ -138,6 +138,7 @@ class RunSummary:
     # didn't reach, left unsent for a resume. None when it was not stopped.
     stopped_unsent: Optional[int] = None
     send_error: bool = False  # stopped because a send went wrong, not on request
+    wallet_silent: bool = False  # stopped: UNKNOWNS_IN_A_ROW sends got no answer
     fees_unreported: int = 0  # paid rows whose wallet reported no fee
     fee_note: bool = False    # an NWC wallet paid a row: say its fees are its own word
 
@@ -169,6 +170,8 @@ class RunSummary:
                          "provider kept refusing – resume later; a longer --wait can help)")
         if self.stopped_unsent:
             why = ("a send went wrong – check the held row, then resume" if self.send_error
+                   else f"{UNKNOWNS_IN_A_ROW} payments in a row got no answer from the "
+                        "wallet – check them, then resume" if self.wallet_silent
                    else "you stopped the run – resume to send them")
             lines.append(f"  stopped       : {self.stopped_unsent} not sent  ({why})")
         if self.wallet_paid or self.wallet_failed:
@@ -491,6 +494,7 @@ def _check_matches(rows: List[PayoutRow], prior: Dict[str, ResultRecord],
 # that only adds to its count (a resume later, or the wait between payments,
 # is the way through).
 PROVIDER_REFUSALS_IN_A_ROW = 3
+
 # Counted only when the provider answered: a host that couldn't be reached (the
 # user's own connection may be down) or an error on Kesa's side neither counts
 # nor resets, so the report never blames a provider that wasn't asked.
@@ -855,6 +859,13 @@ def _run(
     tripped: Set[str] = set()
     # Rows whose send raised unexpectedly: after one, nothing more is sent.
     halted: List[int] = []
+    # Sends in a row whose outcome is unknown. One is a slow route and never
+    # stops the run; UNKNOWNS_IN_A_ROW in a row is most likely the wallet
+    # itself not answering, and every later row would be held too (each one
+    # needing Give up or a 30-day wait). Then the run stops: rows not reached
+    # stay unsent, and a resume sends them once the wallet answers again.
+    unknown_streak = 0
+    silent_row: List[int] = []    # the row that tripped it (its note waits for a row left)
     # Rows a person marked "It didn't go out" that this run's check
     # (``_confirm_not_sent``) released: the wallet confirmed it, or the 30-day
     # limit has passed. Their mark has done its job.
@@ -886,8 +897,18 @@ def _run(
         the summary and the report say how many a resume will send."""
         if summary.stopped_unsent is None:
             summary.stopped_unsent = 0
-            emit(f"  Stopped before row {idx+1} – not sending any more. Resume to "
-                 "send the rest.")
+            if summary.wallet_silent and silent_row:
+                # Said only now that a row is actually left for a resume: a stop
+                # on the last rows to send promises nothing.
+                trip = records[silent_row[0]]
+                trip.error = (f"{trip.error} " if trip.error else "") + WALLET_SILENT_NOTE
+                _persist(row=silent_row[0])
+                emit(f"  Stopped after row {silent_row[0]+1}: {UNKNOWNS_IN_A_ROW} payments "
+                     "in a row got no answer from the wallet. Check them in your wallet, "
+                     "then resume to send the rest.")
+            else:
+                emit(f"  Stopped before row {idx+1} – not sending any more. Resume to "
+                     "send the rest.")
         summary.stopped_unsent += 1
 
     def _not_payable(idx: int, item, reason: str, *, refresh: bool = False) -> None:
@@ -972,7 +993,7 @@ def _run(
         # asked of anyone for this row. The rows above (paid, held, invalid...)
         # are still counted as usual; every row from here on is left unsent.
         # The same after a send broke unexpectedly (``halted``).
-        if stop.is_set() or halted:
+        if stop.is_set() or halted or summary.wallet_silent:
             _not_sent_stopped(idx)
             continue
 
@@ -1167,6 +1188,11 @@ def _run(
         rec.settled_at = res.settled_at or ""
         rec.error = res.error or ""
         _persist(row=idx)
+
+        unknown_streak = unknown_streak + 1 if res.outcome is Outcome.UNKNOWN else 0
+        if unknown_streak >= UNKNOWNS_IN_A_ROW and not halted and not summary.wallet_silent:
+            summary.wallet_silent = True
+            silent_row.append(idx)
 
         if res.outcome is Outcome.SUCCESS:
             summary.paid += 1

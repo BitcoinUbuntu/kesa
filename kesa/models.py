@@ -179,6 +179,17 @@ class WalletStatus:
 # page can tell such a row apart (some wallets never answer lookups).
 NO_ANSWER_MARK = "didn't answer the lookup"
 
+# Sends in a row with an unknown outcome that stop a run (Glenn, 17 Dec 2026, after
+# the Fable audit). One never does - a slow route to one person - but a wallet that
+# stopped answering turned every remaining row into a held row, and the ones its
+# check can't find later need Give up or a 30-day wait. Two in a row cost two held
+# rows when a wallet dies; two slow people next to each other just mean Resume.
+UNKNOWNS_IN_A_ROW = 2
+# Added to the second of them when a row is left unsent; the report shows it.
+WALLET_SILENT_NOTE = (f"Kesa stopped the run here: {UNKNOWNS_IN_A_ROW} payments in a row "
+                      "got no answer from the wallet. The payments after it were not "
+                      "sent; resume to send them.")
+
 
 @dataclass
 class PlanItem:

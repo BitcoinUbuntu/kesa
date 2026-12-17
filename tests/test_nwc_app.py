@@ -199,6 +199,17 @@ def test_the_send_path_builds_nwc_from_the_key_file(tmp_path, nwc_world):
         be.close()
 
 
+def test_the_send_path_keeps_the_nwc_environment_refusal(tmp_path, nwc_world, monkeypatch):
+    # The app's wallet-ID check (17 Dec 2026) must not turn this into "connect
+    # your wallet again", which would not help.
+    _, wallet, _ = nwc_world
+    cfg, kf, _ = _connect(tmp_path, wallet)
+    monkeypatch.setenv("NWC_URL", wallet.uri())
+    with pytest.raises(serve_mod.SendError) as err:
+        serve_mod.build_send_backend(PASSWORD, cfg, kf)
+    assert "NWC_URL" in str(err.value) and "wallet ID" not in str(err.value)
+
+
 def test_the_send_path_refuses_a_mismatched_key_file(tmp_path, nwc_world):
     _, wallet, _ = nwc_world
     cfg, kf, _ = _connect(tmp_path, wallet)

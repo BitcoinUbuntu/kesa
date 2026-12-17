@@ -5,6 +5,16 @@ while Kesa is in alpha (0.x), any release may change how things work.
 
 ## Unreleased
 
+- **A run stops when the wallet stops answering.** One payment with an unknown outcome
+  (a slow route to one person) still never stops a run. But a wallet that went silent part
+  way turned every remaining row into a held payment; the ones its check can't find later
+  need **Give up** or a 30-day wait. Now two payments in a row with no answer stop the
+  run: the rows after them stay unsent, and **Resume this run** sends them once the wallet
+  answers again. The report says why it stopped.
+- **A Blink send needs its wallet ID.** If your settings file was missing or couldn't be
+  read (a typo, or a sync app holding it), the app still offered Send and built the send
+  without a wallet ID. It now says to connect your wallet again, and sends nothing.
+
 - **A new payout with someone an unfinished run still owes, or holds, is refused.** A run
   that stopped part way (the wallet ran out of balance, say) still owes the people it
   didn't pay; the way to pay them is **Resume this run**, or moving their rows out with

@@ -31,7 +31,7 @@ from typing import Dict, List, Optional, Tuple
 from . import __stage__, __version__, timefmt
 from .csv_io import ResultRecord, write_file_atomic
 from .split import payout_id_of
-from .models import (STATUS_FAILED, STATUS_GIVEN_UP, STATUS_MOVED, STATUS_PAID,
+from .models import (WALLET_SILENT_NOTE, STATUS_FAILED, STATUS_GIVEN_UP, STATUS_MOVED, STATUS_PAID,
                      STATUS_SENDING,
                      STATUS_SKIPPED, STATUS_UNKNOWN, address_domain, is_not_tried)
 
@@ -120,7 +120,9 @@ def short_note(error: str) -> str:
     clear answer from the wallet." """
     text = (error or "").strip()
     if text.startswith("Outcome unknown after"):
-        return "No clear answer from the wallet."
+        # Keep why the run stopped here, when it did.
+        return "No clear answer from the wallet." + (
+            f" {WALLET_SILENT_NOTE}" if WALLET_SILENT_NOTE in text else "")
     return text.split(" (was ", 1)[0].strip()
 
 
