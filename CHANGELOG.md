@@ -3,7 +3,7 @@
 All notable changes to Kesa. Versions follow [semantic versioning](https://semver.org/);
 while Kesa is in alpha (0.x), any release may change how things work.
 
-## Unreleased
+## 0.1.3 (alpha) – 2026-12-18
 
 - **A run stops when the wallet stops answering.** One payment with an unknown outcome
   (a slow route to one person) still never stops a run. But a wallet that went silent part
@@ -14,7 +14,13 @@ while Kesa is in alpha (0.x), any release may change how things work.
 - **A Blink send needs its wallet ID.** If your settings file was missing or couldn't be
   read (a typo, or a sync app holding it), the app still offered Send and built the send
   without a wallet ID. It now says to connect your wallet again, and sends nothing.
-
+- **Blink pays from, and looks up, only the wallet you connected.** If the saved wallet ID
+  wasn't in Blink's answer (a key from another Blink account, or a mistyped ID), Kesa
+  quietly used the account's BTC wallet instead: the wrong balance passed the checks, and
+  that wallet's "no such payment" could release a held payment for resending. A USD
+  wallet's ID was also accepted, and its balance in cents read as sats. Now only the
+  connected BTC wallet counts; if it isn't there, nothing is sent and nothing held is
+  released.
 - **A new payout with someone an unfinished run still owes, or holds, is refused.** A run
   that stopped part way (the wallet ran out of balance, say) still owes the people it
   didn't pay; the way to pay them is **Resume this run**, or moving their rows out with
