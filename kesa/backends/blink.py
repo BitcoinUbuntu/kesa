@@ -127,6 +127,8 @@ _SEND_TIME_SLACK_SECONDS = 300
 # expired, revoked or wrong key is refused at the gateway with HTTP 401 - Blink
 # gives the three the same answer, so the message covers all of them.
 KEY_REFUSED = "The API key was refused (expired or revoked) – connect a new one in Settings."
+WALLET_NOT_FOUND = "The wallet ID is not one of this Blink account's wallets."
+WALLET_NOT_BTC = "The wallet ID is your Blink USD wallet; Kesa pays from the BTC wallet."
 _LIMIT_WINDOWS = ("daily", "weekly", "monthly", "annual")
 
 
@@ -216,14 +218,23 @@ def _dig(obj: Any, *keys: str) -> Any:
 
 
 def _pick_wallet(data: Any, wallet_id: Optional[str]) -> Optional[Dict[str, Any]]:
-    """The configured wallet (else the BTC one) in a ``me { defaultAccount {
-    wallets } }`` answer, or None. Any odd shape is simply no wallet."""
+    """The configured wallet in a ``me { defaultAccount { wallets } }`` answer,
+    or None. Any odd shape is simply no wallet.
+
+    With a wallet ID set, only that wallet counts: an ID that isn't in the
+    answer (a key from another Blink account, a mistyped ID) is no wallet, never
+    the account's other BTC wallet. Reading another wallet would show the wrong
+    balance and, worse, let that wallet's "no record of this payment" release a
+    held row for resending (docs/security.md: only the wallet that sent a
+    payment can say it didn't go out). The configured wallet must also be the
+    BTC one: a USD wallet's balance is in cents, which Kesa would read as sats,
+    and Blink would pay from it by converting dollars. With no ID (config
+    requires one for Blink), the BTC wallet."""
     wallets = _dig(data, "data", "me", "defaultAccount", "wallets")
     wallets = [w for w in wallets if isinstance(w, dict)] if isinstance(wallets, list) else []
     if wallet_id:
         found = next((w for w in wallets if w.get("id") == wallet_id), None)
-        if found is not None:
-            return found
+        return found if found is not None and found.get("walletCurrency") == "BTC" else None
     return next((w for w in wallets if w.get("walletCurrency") == "BTC"), None)
 
 
@@ -298,7 +309,14 @@ class BlinkBackend(PaymentBackend):
             return None
         wallet = _pick_wallet(data, self.config.wallet_id)
         if wallet is None:
-            log.warning("No matching BTC wallet in balance response")
+            log.warning("Configured BTC wallet not in balance response")
+            # Blink listed the account's wallets (a real list, not a malformed
+            # answer) and the configured ID isn't one of them, or is its USD one.
+            listed = _dig(data, "data", "me", "defaultAccount", "wallets")
+            if (self.config.wallet_id and isinstance(listed, list)
+                    and any(isinstance(w, dict) and w.get("id") for w in listed)):
+                ours = any(isinstance(w, dict) and w.get("id") == self.config.wallet_id for w in listed)
+                self.last_error = WALLET_NOT_BTC if ours else WALLET_NOT_FOUND
             return None
         try:
             return int(wallet.get("balance", 0))

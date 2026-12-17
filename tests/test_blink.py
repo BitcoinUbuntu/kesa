@@ -206,3 +206,66 @@ def test_balance_none_on_http_error():
 def test_balance_none_on_graphql_error():
     be = make_backend(lambda q, v: FakeResponse(200, {"errors": [{"message": "bad"}]}))
     assert be.balance() is None
+
+
+# -- a wallet ID that isn't on this key's account (audit, 17 Dec 2026) ------
+# The configured ID used to fall back to the account's BTC wallet when it wasn't
+# found. A key from another Blink account with the old ID kept (or a mistyped
+# ID) then read another wallet: the wrong balance passed the connection check,
+# and that wallet's "no payment with this hash" released a held row for resending.
+def _other_account(**btc):
+    return {"data": {"me": {"defaultAccount": {"wallets": [
+        {"id": "other-btc", "walletCurrency": "BTC", **btc},
+        {"id": "other-usd", "walletCurrency": "USD", "balance": 9}]}}}}
+
+
+def test_balance_refuses_a_wallet_id_not_on_the_account():
+    from kesa.backends.blink import WALLET_NOT_FOUND
+    be = make_backend(lambda q, v: FakeResponse(200, _other_account(balance=123456)))
+    assert be.balance() is None
+    assert be.last_error == WALLET_NOT_FOUND
+
+
+def test_status_never_reads_not_found_from_another_wallet():
+    hash_ = "a" * 64
+    be = make_backend(lambda q, v: FakeResponse(200, _other_account(transactionsByPaymentHash=[])))
+    ws = be.status(hash_, 21)
+    assert ws.outcome is Outcome.UNKNOWN
+    assert not ws.not_found                    # a held row stays held
+
+
+def test_history_never_reads_another_wallet():
+    # The no-hash reconcile looks for an unrecorded send of this amount in the
+    # wallet's history; another wallet's matching send must not count as ours.
+    def handler(q, v):
+        return FakeResponse(200, _other_account(transactions={
+            "pageInfo": {"hasNextPage": False, "endCursor": None}, "edges": [_send_node("t1")]}))
+    res = make_backend(handler)._find_unrecorded_payment("a@b.c", 21, 9999999990, frozenset())
+    assert res["status"] == "error"
+
+
+def test_a_malformed_wallet_list_does_not_blame_the_wallet_id():
+    # Only a real list of wallets without ours means a wrong ID; an empty or
+    # malformed answer gives no balance and no wallet-ID message.
+    for wallets in ([], ["x", 5]):
+        be = make_backend(lambda q, v, w=wallets: FakeResponse(
+            200, {"data": {"me": {"defaultAccount": {"wallets": w}}}}))
+        assert be.balance() is None
+        assert be.last_error == ""
+
+
+def test_a_usd_wallet_id_is_refused():
+    # A USD wallet's balance is in cents (read as sats, the pre-run balance check
+    # was wrong) and Blink pays from it by converting dollars. Kesa pays from the
+    # BTC wallet only; a USD wallet ID is refused with its own message.
+    from kesa.backends.blink import WALLET_NOT_BTC
+    answer = {"data": {"me": {"defaultAccount": {"wallets": [
+        {"id": "b", "walletCurrency": "BTC", "balance": 123456,
+         "transactionsByPaymentHash": []},
+        {"id": "w", "walletCurrency": "USD", "balance": 5000,
+         "transactionsByPaymentHash": []}]}}}}
+    be = make_backend(lambda q, v: FakeResponse(200, answer))
+    assert be.balance() is None
+    assert be.last_error == WALLET_NOT_BTC
+    ws = be.status("a" * 64, 21)
+    assert ws.outcome is Outcome.UNKNOWN and not ws.not_found
