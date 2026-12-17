@@ -3,6 +3,31 @@
 All notable changes to Kesa. Versions follow [semantic versioning](https://semver.org/);
 while Kesa is in alpha (0.x), any release may change how things work.
 
+## Unreleased
+
+- **A new payout with someone an unfinished run still owes, or holds, is refused.** A run
+  that stopped part way (the wallet ran out of balance, say) still owes the people it
+  didn't pay; the way to pay them is **Resume this run**, or moving their rows out with
+  **Fix failed rows**. If they were put in a new payout
+  instead, Review only noted it and the payout was sent; resuming the old run later paid
+  them a second time, with no warning. A held payment (outcome unknown) could lead to the
+  same: it ends up paid, or failed and then paid again by a resume. Review, Send and
+  `kesa pay` now refuse such a payout while that run still owes or holds them, and say
+  how to settle that run first. The in-app Help already said Kesa refuses this.
+- **A resume that would pay someone twice is refused.** If an earlier version let you pay
+  someone in a new payout while an unfinished run still owed them, resuming that run now
+  stops and names them: move their rows out of it with **Fix failed rows**, then resume
+  the rest.
+- **Give up works on a row you marked "It didn't go out".** Such a row can't be moved
+  out, so when its resume was refused (above) it had no way out. Give up never sends it,
+  so it can't pay anyone twice: on the report, or `kesa resolve <file> <row> given-up`.
+- **A payment with a status this version doesn't know** (a hand-edited results file, or
+  one from a newer Kesa) is named as such, with what to do: update Kesa, or correct the
+  file.
+- **Fix failed rows also moves rows a run never reached.** A run you stopped (or one halted
+  by an unexpected error) leaves rows unsent. These can now be moved to a new payout too,
+  so a stopped run with the wrong amounts no longer has to be resumed as it is.
+
 ## 0.1.2 (alpha) – 2026-12-02
 
 - **Remove this wallet.** Settings can now delete the saved wallet connection from this

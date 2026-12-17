@@ -237,15 +237,23 @@ def cmd_pay(args) -> int:
         return 2
 
     # A NEW payout is checked against earlier runs exactly as the app's Review
-    # does (the dry run is this command's Review); a resume pays only its own
-    # rows. Another copy of an app payout, or an unfinished run this payout
-    # repeats: refused (the dry run says so). People an earlier run paid,
-    # holds or still owes: one line.
+    # does (the dry run is this command's Review); a resume, for people another
+    # run paid after it last tried them. Another copy of an app payout, or an unfinished run this payout
+    # repeats, or one that still owes someone in it: refused (the dry run
+    # says so). People an earlier run paid or holds: one line.
     why = runs.ids_elsewhere(cfg_path, rows, own=results_path)   # resumes too, as Review
-    repeat = (None if results_path.exists()
-              else runs.find_repeat(cfg_path, payout_text, rows))
-    blocked = why or (runs.repeat_words(repeat) if runs.repeat_blocks(repeat) else "")
-    if not why and repeat and repeat["kind"] == "unfinished":
+    if not results_path.exists():
+        repeat = runs.find_repeat(cfg_path, payout_text, rows)
+    else:
+        # A resume: refused if another run paid someone it would pay after it
+        # last tried them (payouts made before 17 Dec 2026 could do that).
+        try:
+            repeat = runs.paid_after(cfg_path, results_path, rows, load_results(results_path))
+        except CsvError:
+            repeat = None       # the run itself reports its unreadable file below
+    blocked = why or (runs.repeat_words(repeat, cli=True) if runs.repeat_blocks(repeat) else "")
+    if not why and repeat and (repeat["kind"] == "unfinished" or (
+            repeat["kind"] == "owed" and (repeat["count"] or repeat.get("held")))):
         blocked += " " + runs.RESUME_HINT.format(path=folder / repeat["file"])
     if blocked:
         if live:
@@ -253,7 +261,7 @@ def cmd_pay(args) -> int:
             return 2
         print(f"  Note: {blocked} (A send would be refused.)")
     elif repeat:
-        print(f"  Note: {runs.repeat_words(repeat)}")
+        print(f"  Note: {runs.repeat_words(repeat, cli=True)}")
 
     if live:
         # The key only ever comes from the encrypted key file, unlocked with its
@@ -882,7 +890,9 @@ def cmd_resolve(args) -> int:
         print(f"error: no row {_plain(args.row)!r} in {path}. Nothing changed.",
               file=sys.stderr)
         return 2
-    if row.status not in held_mod.HELD_STATUSES:
+    giving_up = (args.outcome == held_mod.OUTCOME_GIVEN_UP
+                 and held_mod.can_give_up(row.status, row.error))
+    if row.status not in held_mod.HELD_STATUSES and not giving_up:
         print(f"error: row {row.index} is not held ({row.status or 'not sent yet'}). "
               "Nothing changed.", file=sys.stderr)
         return 2

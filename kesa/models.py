@@ -54,7 +54,12 @@ HELD_STATUSES = frozenset({STATUS_UNKNOWN, STATUS_SENDING})
 # The only status eligible for an automatic resend.
 RESENDABLE_STATUSES = frozenset({STATUS_FAILED})
 # Definitely not sent here, so a row may be moved to a new payout to fix it.
-MOVABLE_STATUSES = frozenset({STATUS_FAILED, STATUS_SKIPPED})
+# "" is a row the run never reached (you pressed Stop, an unexpected send error
+# halted it, or the process was killed; running out of balance leaves failed
+# rows instead): the runner writes ``sending`` before any send, so it was never attempted. Without
+# it, a stopped run's people could only be paid by resuming it at its old
+# amounts, once a new payout with them is refused (audit, 17 Dec 2026).
+MOVABLE_STATUSES = frozenset({STATUS_FAILED, STATUS_SKIPPED, ""})
 # The only prior statuses a run may send: never attempted (no record, or an
 # empty status), a definite failure, or skipped as invalid. Anything else -
 # including a status this version doesn't know (a hand edit, a newer file) -

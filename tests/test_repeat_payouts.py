@@ -453,13 +453,15 @@ def test_a_changed_roster_over_an_unfinished_run_waits_for_it(tmp_path):
     assert re.search(r"Unfinished run with these rows from \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d \(UTC", page)
     assert "Finish that run first." in page and 'action="/send"' not in page
     assert f'href="/report/{runs.run_id_for(runs.results_path_for_payout(cfg, csv1))}"' in page
-    # Without one of the people it paid, it's a payout of its own: one line.
+    # Without one of the people it paid, it's still refused while it holds
+    # someone that run owes (Carol): resuming the run would pay her again
+    # (audit, 17 Dec 2026).
     _, csv4 = _build(roster="name,address,amount_sats\nAlice,a@blink.sv,21\n"
                             "Carol,c@blink.sv,21\nDan,d@blink.sv,21\n")
     page = _review(cfg, kf, csv4)
-    assert (re.search(r"1 of these was paid, 1 still owed in a run from \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d \(UTC", page)
-            and "Resume that run to pay what it owes." in page)
-    assert len(_forms(page, "/send")) == 1
+    assert (re.search(r"Of these, 1 is still owed in an unfinished run from \d{1,2} [A-Z][a-z]{2} \d{4}, \d\d:\d\d \(UTC", page)
+            and "Resume that run to pay what it owes" in page)
+    assert len(_forms(page, "/send")) == 0
     # Singular wording.
     _, csv3 = _build(roster="name,address,amount_sats\nAlice,a@blink.sv,21\n"
                             "Erin,e@blink.sv,21\n")
@@ -559,9 +561,11 @@ def test_repeat_scan_never_opens_the_in_flight_run(tmp_path, monkeypatch):
     assert len(_forms(page, "/send")) == 1                    # run over: normal
 
 
-def test_a_held_row_in_an_earlier_run_is_said_in_red(tmp_path):
+def test_a_held_row_in_an_earlier_run_refuses_a_new_payout_with_them(tmp_path):
     # A payout of its own (not everyone that run paid) with someone that run
-    # holds: the held row may have been paid - said in red, usual send form.
+    # holds: the held row ends up paid (then this pays twice) or failed (then a
+    # resume does). Was said in red with the usual send form; refused since the
+    # audit of 17 Dec 2026, until that row is settled.
     cfg, kf = _connect(tmp_path)
     _, csv1 = _build()
     be = FakeBackend(pays={"b@blink.sv": PayResult(outcome=Outcome.UNKNOWN, error="t")})
@@ -569,8 +573,9 @@ def test_a_held_row_in_an_earlier_run_is_said_in_red(tmp_path):
     _, csv2 = _build(roster="name,address,amount_sats\nBob,b@blink.sv,21\n"
                             "Dan,d@blink.sv,21\n")
     page = _review(cfg, kf, csv2)
-    assert '<div class="err">1 held (check your wallet) in a run from' in page
-    assert len(_forms(page, "/send")) == 1
+    assert '<div class="err">Of these, 1 has a held payment in an unfinished run from' in page
+    assert "on its report: check them with your wallet, or answer yourself" in page
+    assert len(_forms(page, "/send")) == 0
 
 
 def test_odd_settled_dates_never_crash_review_or_report(tmp_path):

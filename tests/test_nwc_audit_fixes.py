@@ -995,7 +995,7 @@ def test_a_run_that_still_owes_the_person_is_named_before_a_given_up_one(tmp_pat
     os.utime(older, (time.time() - 3600, time.time() - 3600))
     again = [PayoutRow(address="bob@x.y", amount_sats=10, row_id="n1")]
     rep = runs_mod.find_repeat(cfg, canonical_csv(again), again)
-    assert rep["kind"] == "overlap" and rep["unpaid"] == 1
+    assert rep["kind"] == "owed" and rep["count"] == 1 and rep["file"] == newer.name
     assert "Resume that run to pay what it owes" in runs_mod.repeat_words(rep)
 
 

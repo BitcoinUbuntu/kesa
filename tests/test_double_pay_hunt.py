@@ -151,10 +151,11 @@ def test_stale_review_tab_without_the_unfinished_run_warning_is_refused(app):
                             backend_builder=lambda *a, **k: be)
     assert res != "redirect" and "Finish that run first" in page
     assert paid == {"a@blink.sv": 1}
-    # Tab 3 merely overlaps that run: refused until reviewed again, with its line.
+    # Tab 3 holds b, whose payment that run holds: refused (audit, 17 Dec 2026).
     res, page = handle_send(tab3, cfg, kf, PREFS, RunManager(synchronous=True),
                             backend_builder=lambda *a, **k: Counting(paid))
-    assert res != "redirect" and "changed since you reviewed it" in page
+    assert res != "redirect" and "1 has a held payment in an unfinished run" in page
+    assert paid == {"a@blink.sv": 1}
 
 
 # --------------------------------------------------------------------------- #
@@ -765,11 +766,16 @@ def test_a_resume_shows_no_line_and_is_never_held_back(app, tmp_path):
     assert _send_page(cfg, kf, IDLESS, paid, pays=held_b)[0] == "redirect"    # b held
     other = "address,amount_sats\r\nb@blink.sv,22\r\nc@blink.sv,5\r\n"
     _, page = handle_review({"payout_csv": [other]}, cfg, kf, PREFS)
-    assert "1 held (check your wallet)" in page and 'action="/send"' in page
-    fail_c = {"c@blink.sv": PayResult(outcome=Outcome.FAILURE, error="no route")}
-    assert _send_page(cfg, kf, other, paid, pays=fail_c)[0] == "redirect"
+    # A new payout with b, whose payment that run holds: refused (17 Dec 2026).
+    assert "1 has a held payment" in page and 'action="/send"' not in page
+    # A run of it made before that (b paid, c failed) still resumes with no line.
+    from kesa.csv_io import ResultRecord
+    rows = cli.parse_payouts(other)
+    write_results(runs.results_path_for_payout(cfg, other),
+                  [ResultRecord(row=rows[0], status="paid", tx_id="t"),
+                   ResultRecord(row=rows[1], status="failed", error="no route")])
     _, page = handle_review({"payout_csv": [other]}, cfg, kf, PREFS)
-    assert "Resuming" in page and "held (check your wallet)" not in page
+    assert "Resuming" in page and "held payment" not in page
     assert 'action="/send"' in page
 
 
@@ -870,7 +876,7 @@ def test_a_finished_run_with_a_moved_row_never_blocks(app, tmp_path, monkeypatch
 def test_a_run_that_still_owes_someone_is_named_over_a_bigger_finished_one(app, tmp_path,
                                                                            monkeypatch):
     # Review M3: a big finished run must not hide a smaller one that still
-    # owes someone in this payout.
+    # owes someone in this payout (now refused: audit, 17 Dec 2026).
     cfg, kf = app
     paid = collections.Counter()
     big = "address,amount_sats\r\n" + "".join(f"m{i}@blink.sv,10\r\n" for i in range(5))
@@ -881,7 +887,8 @@ def test_a_run_that_still_owes_someone_is_named_over_a_bigger_finished_one(app, 
                     Counting(paid, pays=fail_m0)) == 1
     new = big + "y@blink.sv,3\r\n"
     _, page = handle_review({"payout_csv": [new]}, cfg, kf, PREFS)
-    assert "1 still owed" in page
+    assert "Of these, 1 is still owed in an unfinished run" in page
+    assert 'action="/send"' not in page
 
 
 def test_only_a_runs_own_record_resumes_it_from_the_cli(app, tmp_path, monkeypatch, capsys):

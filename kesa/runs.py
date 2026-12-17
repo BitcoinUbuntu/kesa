@@ -25,8 +25,8 @@ from typing import Dict, List, Optional, Tuple
 
 from .csv_io import (_ID_KEYS, CsvError, ResultRecord, _norm, _pick, load_results,
                      parse_payouts, sniff_delimiter)
-from .models import (HELD_STATUSES, PAYABLE_PRIOR_STATUSES, STATUS_GIVEN_UP, STATUS_MOVED,
-                     TERMINAL_PAID_STATUSES, PayoutRow)
+from .models import (HELD_STATUSES, PAYABLE_PRIOR_STATUSES, STATUS_FAILED, STATUS_GIVEN_UP,
+                     STATUS_MOVED, STATUS_SKIPPED, TERMINAL_PAID_STATUSES, PayoutRow)
 from . import timefmt
 from .report import last_settled
 from .split import _STAMPED_ID_RE, payout_id_of
@@ -287,10 +287,16 @@ def find_repeat(config_path: str | Path, csv_text: str,
         fully paid (a rebuild here could pay its paid or held rows again).
         Also ``paid``, ``held``, ``unsent`` and ``resume_csv``: the payout CSV
         that resumes it, offered only when its hash names that very file;
+      * "owed" - a run that still owes (failed, skipped or unsent rows:
+        ``count``) or holds (``held``: an unchecked outcome) one or more of this
+        payout's recipients, by address: paying them here as well could pay
+        them twice (a held row ends up paid, or failed and so paid again by a
+        resume), so it is refused like "unfinished". The run with the most is
+        named; ``file`` is its name;
       * "overlap" - the run with the most of this payout's recipients paid
-        (``count``), held (``held``) or still to pay (``unpaid``): one with
-        held ones first (an unchecked outcome), then the most, then the newest.
-        Weekly payrolls over years overlap many runs; only that one is named.
+        (``count``), given up on (``given_up``) or moved (``moved``), then the
+        newest. Weekly payrolls over years overlap many runs; only that one is
+        named. (A recipient held or still owed anywhere is "owed" instead.)
     Every kind has ``label`` and ``run_id`` (or ""). None when nothing overlaps.
     Read-only; ``skip`` (the in-flight run's file) is never opened - on
     Windows a reader holding it open can make the runner's atomic replace
@@ -308,6 +314,7 @@ def find_repeat(config_path: str | Path, csv_text: str,
     own_pid = payout_id_of([r.row_id or "" for r in rows]) or ""
 
     overlap = None
+    owed = None
     unreadable = None
     for path in run_files(config_path, skip=skip, exclude=own,
                           limit=ID_SCAN_MAX_FILES, max_bytes=None):
@@ -358,24 +365,50 @@ def find_repeat(config_path: str | Path, csv_text: str,
                             "given_up": len(given_up_recs),
                             "resume_csv": rebuilt if resume_ok else None,
                             "file": path.name}
-            # Rows of this payout whose recipient was already paid there, is
-            # held there (so possibly paid), or is still to be paid there (a
-            # resume of that run would pay them too) - a multiset intersection
-            # by address, paid rows matched first.
+            # People that run still owes are paid by resuming it (or moved out
+            # with Fix failed rows), never in a new payout: a resume pays them
+            # whatever a new payout did - nothing on that path can see it, as
+            # the new payout's invoices and row ids are its own (audit, 17 Dec
+            # 2026). Was only a note; now refused, as an unfinished run is.
+            # A held row counts too: it ends up paid (then a new payout paid them
+            # twice) or failed (then a resume does).
+            # Counted by kind, so the refusal names a way out that exists:
+            # unsent or failed rows resume (or move); skipped ones only move;
+            # held ones are settled on the report; a status this version
+            # doesn't know is maybe paid, and only a newer Kesa or a corrected
+            # file can settle it (counted as held before 17 Dec 2026, it said
+            # to settle a row the app offers no way to settle).
+            here = set(want_counts)
+
+            def who(recs):
+                return {r.row.address.strip().lower() for r in recs} & here
+            resumes = who(r for r in unpaid_recs if r.status != STATUS_SKIPPED)
+            skips = who(r for r in unpaid_recs if r.status == STATUS_SKIPPED) - resumes
+            holds = who(r for r in held_recs if r.status in HELD_STATUSES) - resumes - skips
+            odd = [r for r in held_recs if r.status not in HELD_STATUSES
+                   and r.row.address.strip().lower() in here - resumes - skips - holds]
+            total = len(resumes) + len(skips) + len(holds) + len(who(odd))
+            if total and (owed is None or total > owed["total"]):
+                owed = {**base, "kind": "owed", "count": len(resumes), "skipped": len(skips),
+                        "held": len(holds), "strange": len(who(odd)),
+                        "strange_status": odd[0].status if odd else "",
+                        "total": total, "file": path.name}
+            # Rows of this payout whose recipient was already paid there, given
+            # up on there (so possibly paid) or moved from there - a multiset
+            # intersection by address, paid rows matched first. (Held or still
+            # owed there is "owed" above, which wins over any overlap.)
             left = dict(want_counts)
-            got = {"count": 0, "held": 0, "unpaid": 0, "moved": 0, "given_up": 0}
-            groups = (("count", paid_recs), ("held", held_recs), ("given_up", given_up_recs),
-                      ("unpaid", unpaid_recs), ("moved", moved_recs))
+            got = {"count": 0, "moved": 0, "given_up": 0}
+            groups = (("count", paid_recs), ("given_up", given_up_recs), ("moved", moved_recs))
             for what, group in groups:
                 for r in group:
                     k = r.row.address.strip().lower()
                     if left.get(k, 0) > 0:
                         left[k] -= 1
                         got[what] += 1
-            # Rows really paid, held or owed rank first; moved rows only break ties.
+            # Rows really paid or given up rank first; moved rows only break ties.
             def _score(g):
-                return (g["held"] > 0, g["unpaid"] > 0, g["given_up"] > 0,
-                        g["count"] + g["held"] + g["given_up"] + g["unpaid"], g["moved"])
+                return (g["given_up"] > 0, g["count"] + g["given_up"], g["moved"])
             score = _score(got)
             if sum(got.values()) and (overlap is None or score > _score(overlap)):
                 targets = sorted({_moved_to(r) for r in moved_recs} - {""})
@@ -393,10 +426,101 @@ def find_repeat(config_path: str | Path, csv_text: str,
     if unreadable is not None:
         return {"kind": "unreadable", "label": unreadable.name,
                 "run_id": run_id_for(unreadable) or "", "file": unreadable.name}
-    return overlap
+    return owed or overlap
 
 
 _MOVED_TO_RE = re.compile(r"^moved to payout (\S+)")
+
+
+def _utc(value: str) -> Optional[datetime]:
+    try:
+        return datetime.strptime((value or "").strip(),
+                                 "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def paid_after(config_path: str | Path, own: Path, rows: List[PayoutRow],
+               prior: Dict[str, ResultRecord], *,
+               skip: Optional[Path] = None) -> Optional[Dict[str, object]]:
+    """A resume's check: people this run would pay whom ANOTHER run paid after
+    this run began, or holds a payment to now. Only payouts made before 17 Dec
+    2026 can do that (a new payout with someone an unfinished run owes or holds
+    has been refused since), but a resume of one pays them twice, so it is
+    refused too (audit, 17 Dec 2026). The way out: move those rows out of this
+    run with Fix failed rows, then resume the rest.
+
+    "Began": the earliest attempt time recorded in this run (settle times
+    only when it has none) or the time in its payout id, whichever is earlier. Not each row's own
+    attempt time, nor the file's: a resume or a move rewrites those later, and
+    a payment made in between would then look older. With neither, any payment
+    elsewhere counts. The other run's time is its row's attempt time (this
+    computer's clock, as ours), else its settle time, else its file's time
+    (never earlier than the payment, so this errs towards refusing); strictly
+    later only. A held row elsewhere counts whatever its time: it may yet go
+    through. Rows this run moved to a Fix failed rows payout are that payout's
+    own: as many of its rows per person are left out, no more. Returns
+    {"kind": "paid_after", "count", "who", "label", "run_id", "file"} for the
+    run with the most, "unreadable" as find_repeat does, or None."""
+    want = set()
+    for row in rows:
+        rec = prior.get(row.key())
+        if rec is None or rec.status in PAYABLE_PRIOR_STATUSES:
+            want.add(row.address.strip().lower())
+    if not want:
+        return None
+    # Attempt times: this computer's clock, as the other runs' attempt times
+    # (a settle time is the wallet's). Settle times only when there are none.
+    times = ([t for r in prior.values() if (t := _utc(r.attempted_at))]
+             or [t for r in prior.values() if (t := _utc(r.settled_at))])
+    pid = payout_id_of([r.row.row_id or "" for r in prior.values()])
+    if pid:
+        try:
+            times.append(datetime.strptime(pid[2:15], "%Y%m%d-%H%M").replace(tzinfo=timezone.utc))
+        except ValueError:
+            pass
+    began = min(times) if times else None
+    # Rows moved from here to each Fix failed rows payout, per person.
+    moved_out: Dict[str, Dict[str, int]] = {}
+    for r in prior.values():
+        dest = _moved_to(r) if r.status == STATUS_MOVED else ""
+        if dest:
+            per = moved_out.setdefault(dest, {})
+            a = r.row.address.strip().lower()
+            per[a] = per.get(a, 0) + 1
+    found = None
+    for path in run_files(config_path, skip=skip, exclude=own.name,
+                          limit=ID_SCAN_MAX_FILES, max_bytes=None):
+        try:
+            records = read_records(path)
+            mine = dict(moved_out.get(
+                payout_id_of([r.row.row_id or "" for r in records]) or "", {}))
+            try:
+                fallback = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+            except (OSError, OverflowError, ValueError):
+                fallback = None
+            hit = set()
+            for r in records:
+                a = r.row.address.strip().lower()
+                if a not in want:
+                    continue
+                paid = r.status in TERMINAL_PAID_STATUSES
+                if not paid and r.status not in HELD_STATUSES:
+                    continue
+                if mine.get(a, 0) > 0:          # the row this run moved there
+                    mine[a] -= 1
+                    continue
+                when = _utc(r.attempted_at) or _utc(r.settled_at) or fallback
+                if not paid or began is None or when is None or when > began:
+                    hit.add(a)
+            if hit and (found is None or len(hit) > found["count"]):
+                found = {"kind": "paid_after", "count": len(hit), "who": sorted(hit),
+                         "label": sent_at_label(records, path),
+                         "run_id": run_id_for(path) or "", "file": path.name}
+        except Exception:
+            return {"kind": "unreadable", "label": path.name,
+                    "run_id": run_id_for(path) or "", "file": path.name}
+    return found
 
 
 def _moved_to(rec: ResultRecord) -> str:
@@ -417,11 +541,24 @@ def _contains(have: List[Tuple[str, int]], need: List[Tuple[str, int]]) -> bool:
     return True
 
 
-def repeat_words(repeat_of: Dict[str, object]) -> str:
+def repeat_words(repeat_of: Dict[str, object], *, cli: bool = False) -> str:
     """The repeat line, one or two whole sentences, for Review and ``kesa pay``
     alike: '2 of these were paid in a run from 19 Nov 2026, 14:35 (UTC+2).'"""
     if repeat_of["kind"] == "unreadable":
         return IDS_UNREADABLE_MESSAGE.format(name=repeat_of["label"])
+    if repeat_of["kind"] == "paid_after":
+        n = int(repeat_of["count"])
+        fix = ("Fix failed rows in the app" if cli
+               else "Fix failed rows, on this run\u2019s report")
+        give_up = ("kesa resolve <this run's file> <row> given-up" if cli
+                   else "Give up on it, on the report")
+        who = ", ".join(repeat_of.get("who") or [])
+        return (f"{n} of the people this run would pay ({who}) {'was' if n == 1 else 'were'} "
+                f"paid, or may have been, by another run from {repeat_of['label']}, after "
+                f"this run began: resuming would pay them twice. Move "
+                f"{'their row' if n == 1 else 'their rows'} out of this run ({fix}; a row "
+                f"you marked \u201cIt didn\u2019t go out\u201d: {give_up}), "
+                "then resume the rest.")
     if repeat_of["kind"] == "unfinished":
         bits = [f"{repeat_of['paid']} paid"]
         if repeat_of["held"]:
@@ -432,24 +569,46 @@ def repeat_words(repeat_of: Dict[str, object]) -> str:
             bits.append(f"{repeat_of['unsent']} not paid")
         return (f"Unfinished run with these rows from {repeat_of['label']}: "
                 f"{', '.join(bits)}. Finish that run first.")
+    if repeat_of["kind"] == "owed":
+        # Each way out named as the reader finds it: the app's buttons on that
+        # run's report, or the command line's commands (``cli``).
+        n, s = int(repeat_of["count"]), int(repeat_of.get("skipped") or 0)
+        h, odd = int(repeat_of.get("held") or 0), int(repeat_of.get("strange") or 0)
+        owe = n + s
+        bits = ([f"{owe} {'is' if owe == 1 else 'are'} still owed"] if owe else []) + (
+            [f"{h} {'has a held payment' if h == 1 else 'have held payments'}"] if h else []) + (
+            [f"{odd} {'has a payment' if odd == 1 else 'have payments'} with a status this "
+             f"version of Kesa doesn't know ({repeat_of.get('strange_status')})"] if odd else [])
+        line = (f"Of these, {' and '.join(bits)} in an unfinished run from "
+                f"{repeat_of['label']}: paying them here as well could pay them twice.")
+        fix = "Fix failed rows in the app" if cli else "Fix failed rows on its report"
+        if n:
+            line += (f" Resume that run to pay what it owes{' (command below)' if cli else ''}, "
+                     f"or move their rows out of it with {fix}.")
+        elif s:
+            line += f" Move their rows out of it with {fix}."
+        if h:
+            line += (" Settle its held payments first: resuming that run asks your wallet "
+                     "about them (command below), or kesa resolve <its file> <row> "
+                     "sent|given-up." if cli else
+                     " Settle its held payments first, on its report: check them with your "
+                     "wallet, or answer yourself (It went out, It didn\u2019t go out, Give up "
+                     "on it).")
+        if odd:
+            line += (" Update Kesa, or correct that run's results file.")
+        return line
     bits = []
     if repeat_of["count"]:
         n = int(repeat_of["count"])
         bits.append(f"{n} of these {'was' if n == 1 else 'were'} paid")
-    if repeat_of["held"]:
-        bits.append(f"{int(repeat_of['held'])} held (check your wallet)")
     if repeat_of.get("given_up"):
         bits.append(f"{int(repeat_of['given_up'])} given up")
-    if repeat_of.get("unpaid"):
-        bits.append(f"{int(repeat_of['unpaid'])} still owed")
     line = f"{', '.join(bits)} in a run from {repeat_of['label']}." if bits else ""
-    if repeat_of.get("unpaid"):
-        line += " Resume that run to pay what it owes."
     if repeat_of.get("given_up_same"):
         line += " That run also gave up on a payment to the same person."
-    if repeat_of.get("held") or repeat_of.get("given_up") or repeat_of.get("given_up_same"):
-        # A held or given-up payment may still have gone through.
-        line += (" If a held or given-up payment there still went through, paying "
+    if repeat_of.get("given_up") or repeat_of.get("given_up_same"):
+        # A given-up payment may still have gone through.
+        line += (" If a given-up payment there still went through, paying "
                  "that person again here pays them twice.")
     if repeat_of.get("moved"):
         # Moved by Fix failed rows: the payout it went to may have paid that
@@ -463,10 +622,13 @@ def repeat_words(repeat_of: Dict[str, object]) -> str:
 
 
 def repeat_blocks(repeat_of: Optional[Dict[str, object]]) -> bool:
-    """The one repeat that stops a send (the app and ``kesa pay`` alike): an
+    """The repeats that stop a send (the app and ``kesa pay`` alike): an
     unfinished run of exactly these rows - almost always this payout
     re-saved or rebuilt, so sending it as new would pay its paid and held
-    rows again: finish that run instead - or a run file that can't be read
-    (it might be one). Any other overlap is a payout of its own (every run
-    stands alone) and is only mentioned before the send."""
-    return bool(repeat_of) and repeat_of["kind"] in ("unfinished", "unreadable")
+    rows again: finish that run instead; a run that still owes someone in
+    this payout (its resume would pay them again); for a resume, another run
+    that paid someone it would pay after it last tried them (paid_after);
+    or a run file that can't be read (it might be one). Any other overlap is a payout of its own
+    (every run stands alone) and is only mentioned before the send."""
+    return bool(repeat_of) and repeat_of["kind"] in ("unfinished", "owed", "unreadable",
+                                                     "paid_after")

@@ -210,6 +210,16 @@ def user_marked_not_sent(error: str) -> bool:
     return (error or "").startswith(_USER_NOT_SENT)
 
 
+def can_give_up(status: str, error: str = "") -> bool:
+    """Give up is offered for a held row, and for a row a PERSON marked "It
+    didn't go out" (17 Dec 2026). Without the second, such a row had no way
+    out when the resume that would pay it is refused (another run, made with
+    an older Kesa, paid that person since): it can't be moved, only resumed.
+    Giving up never sends anything, so it can't pay anyone twice."""
+    return status in HELD_STATUSES or (status == STATUS_FAILED
+                                       and user_marked_not_sent(error))
+
+
 MARKED_NOT_MOVABLE = ("Rows you marked \"It didn't go out\" can't be moved: "
                       "resume this payout instead, so the wallet is checked first.")
 
@@ -464,7 +474,8 @@ def _mark_held_row(path: str | Path, *, index: int, row_id: str, address: str,
       * the row is found: by its id when it has one (unique in the file), else
         by position - and its id, address and amount all match what the user saw;
       * the row is still held (``sending`` / ``unknown``) - paid, failed,
-        skipped and unsent rows are never changed;
+        skipped and unsent rows are never changed - except that Give up also
+        takes a row a person marked "It didn't go out" (``can_give_up``);
       * the file did not change between reading and writing.
     The write is atomic (temp file + fsync + os.replace).
 
@@ -506,7 +517,9 @@ def _mark_held_row(path: str | Path, *, index: int, row_id: str, address: str,
     if (row.row_id != want_id or row.address != (address or "").strip()
             or row.amount_sats != amount_sats or (not want_id and i != index)):
         raise HeldError("That row does not match this run. Nothing changed.")
-    if row.status not in HELD_STATUSES:
+    if outcome == OUTCOME_GIVEN_UP and wallet is None and can_give_up(row.status, row.error):
+        pass                     # a held row, or one you marked "It didn't go out"
+    elif row.status not in HELD_STATUSES:
         raise HeldError(f"Only held rows can be marked; this one is "
                         f"{row.status or 'not sent yet'}. Nothing changed.")
     if wallet is not None and row.payment_hash != expect_hash.strip():
@@ -558,7 +571,7 @@ def _move_rows(path: str | Path, rows, *, payout_id: str,
 
     Raises HeldError (and changes nothing) unless every row is found exactly as
     shown (by id when it has one, else by position - id, address and amount all
-    matching) and is still ``failed`` or ``skipped`` - and ``movable`` (a row a
+    matching) and is still ``failed``, ``skipped`` or never sent (``""``) - and ``movable`` (a row a
     person marked "It didn't go out" is refused: only a resume of its own
     payout resends it, after asking the wallet or the 30-day wait)."""
     path = Path(path)
@@ -590,7 +603,7 @@ def _move_rows(path: str | Path, rows, *, payout_id: str,
                 or row.amount_sats != amount or (not want_id and i != index)):
             raise HeldError("A row does not match this run. Nothing changed.")
         if row.status not in MOVABLE_STATUSES:
-            raise HeldError(f"Row {i} is {row.status or 'not sent yet'} now, not failed. "
+            raise HeldError(f"Row {i} is {row.status} now, not failed or unsent. "
                             "Nothing changed.")
         if not movable(row.status, row.error):
             raise HeldError(f"Row {i}: {MARKED_NOT_MOVABLE} Nothing changed.")

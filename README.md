@@ -214,11 +214,12 @@ Rows already `paid` are skipped, `failed` rows are tried again, and held rows (o
 unknown) are **never** resent until you check your wallet and say what happened.
 
 **Paying the same people again:** every payout stands alone. The dry run (and the app's
-Review) tells you when an earlier run paid, holds or still owes someone in it. A row an
-earlier run still owes is paid by resuming that run, not by adding it to a new payout. If
-a run isn't finished and the new payout repeats it, both refuse it until that run is
-finished. A row that can never be paid (a dead address) is moved out of its run with **Fix
-failed rows** in the app.
+Review) tells you when an earlier run paid someone in it. A row an earlier run still
+owes is paid by resuming that run, not by adding it to a new payout: a new payout with
+someone an unfinished run still owes, or holds, is refused, because resuming that run
+could pay them again. So is a new payout that repeats a run that isn't finished. A row
+that can never be paid (a dead address), or one a stopped run never reached, is moved out
+of its run with **Fix failed rows** in the app.
 
 ## Command-line reference
 

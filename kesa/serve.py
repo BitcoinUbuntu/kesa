@@ -879,6 +879,11 @@ def render_report_page(results_path: str | Path,
                                     check=bool(_HASH_RE.fullmatch(r.payment_hash or "")),
                                     wallet=wallet)
                    for j, r in enumerate(records, 1) if r.status in HELD_STATUSES}
+        # A row you marked "It didn't go out": Give up is its other way out.
+        actions.update({j: _give_up_action(held_run_id, r.row.line_no)
+                        for j, r in enumerate(records, 1)
+                        if r.status not in HELD_STATUSES
+                        and held_mod.can_give_up(r.status, r.error)})
     rid = runs_mod.run_id_for(results_path)
     input_name = f"Payout {rid[:12]}" if rid else Path(results_path).name
     if run_active is not None:
@@ -2997,8 +3002,10 @@ run.</p>
     can&rsquo;t confirm, you can wait 30 days after the payment was sent and mark it again
     (a Lightning payment can take that long to finish), or give up on it and pay them in a
     new payout.</li>
-  <li><b>Give up on it</b> (password) &ndash; the row is never sent from this payout. Once
-    that payout has nothing else to finish, a new payout to that person is allowed. Do this
+  <li><b>Give up on it</b> (password; also offered for a row you marked &ldquo;It
+    didn&rsquo;t go out&rdquo;) &ndash; the row is never sent from this payout. A new
+    payout to that person is then allowed, unless another run still owes them or holds a
+    payment to them. Do this
     only if your wallet shows the payment as neither sent nor pending: if it still goes
     through, paying them again pays them twice. Giving up can&rsquo;t be undone.</li>
 </ul>
@@ -3013,9 +3020,10 @@ sent. You
 can also re-import the same file, even re-saved by a spreadsheet.</p>
 <p>To pay what a run still owes, resume that run from its report. Don&rsquo;t put those
 people in a new payout, or a copy of the same file: they could be paid twice, so Kesa
-refuses to send it while that run is unfinished. Review says when people in a new payout
-were paid, held or are still owed by an earlier run.</p>
-<p>A row that failed for good (a mistyped address) can be fixed with <b>Fix failed rows</b>:
+refuses to send it while that run still owes them or holds their payment. Review says
+when people in a new payout were paid by an earlier run.</p>
+<p>A row that failed for good (a mistyped address), or one a stopped run never reached, can
+be fixed with <b>Fix failed rows</b>:
 those rows leave the run (marked <b>Moved</b>) and open as a new payout to
 correct and send. Paid and held rows never move, and neither does a row you marked
 <b>It didn&rsquo;t go out</b>: resume its own payout, so your wallet is checked first.</p>
@@ -3320,6 +3328,13 @@ def _held_actions(run_id: str, index: int, *, check: bool = False,
 
 
 
+def _give_up_action(run_id: str, index: int) -> str:
+    """The Give up link for a row a person marked "It didn't go out" (its
+    confirm page, a GET, changes nothing)."""
+    return (f'<span class="act"><a href="/resolve/{_esc(run_id)}/{int(index)}'
+            f'?as={held_mod.OUTCOME_GIVEN_UP}">Give up on it</a></span>')
+
+
 def _plan_table(plan: Plan, held_run_id: Optional[str] = None,
                 check_rows: Optional[set] = None,
                 notes: Optional[Dict[int, str]] = None, wallet: str = "Blink") -> str:
@@ -3358,6 +3373,8 @@ def _plan_table(plan: Plan, held_run_id: Optional[str] = None,
             rowcls = ""
             if notes.get(i):        # why it failed last time
                 note, extra = "", f'<span class="why">{_esc(notes[i])}</span>'
+                if held_run_id and held_mod.can_give_up(it.prior_status, notes[i]):
+                    extra += _give_up_action(held_run_id, i)      # marked by you
         elif it.prior_status == STATUS_MOVED:
             tag = status_html("Moved", "skipped")
             note = notes.get(i) or "moved to another payout – not sent here"
@@ -4827,10 +4844,14 @@ def handle_review(form: Dict[str, List[str]], config_path: str | Path,
     complete = bool(prior) and _payout_complete(plan)
     elsewhere = runs_mod.ids_elsewhere(config_path, rows, own=results_file, skip=busy_path)
     # ``busy_path`` = the in-flight run's results file; the scan never opens it.
-    # Only a NEW payout is checked against earlier runs: a resume pays only
-    # this payout's own rows.
-    repeat_of = (runs_mod.find_repeat(config_path, csv_text, rows, skip=busy_path)
-                 if plan.to_pay and not prior else None)
+    # A NEW payout is checked against earlier runs; a resume, for people
+    # another run paid after this one last tried them (paid_after).
+    repeat_of = None
+    if plan.to_pay:
+        repeat_of = (runs_mod.find_repeat(config_path, csv_text, rows, skip=busy_path)
+                     if not prior else
+                     runs_mod.paid_after(config_path, Path(results_file), rows, prior,
+                                         skip=busy_path))
     page = render_review_page(
         csv_text, plan, fee_buffer=fee.for_plan(plan), fee_basis=fee.basis(),
         key_exists=bool(conn["key_exists"]),
@@ -4948,7 +4969,8 @@ def handle_send(form: Dict[str, List[str]], config_path: str | Path,
         # Another copy of this payout (re-saved, edited or rebuilt under the
         # same payout id) has a run: this one could pay its rows again.
         return refuse(elsewhere)
-    repeat = runs_mod.find_repeat(config_path, csv_text, rows) if not prior else None
+    repeat = (runs_mod.find_repeat(config_path, csv_text, rows) if not prior
+              else runs_mod.paid_after(config_path, Path(results_path), rows, prior))
     if runs_mod.repeat_blocks(repeat):
         return refuse(runs_mod.repeat_words(repeat))
     if _repeat_state(repeat) != first("repeat_state", ""):
@@ -5150,8 +5172,7 @@ def _render_give_up_page(run_id: str, row: "held_mod.HeldRow", *,
 <div class="card">
   <p class="lede" style="margin:0;color:var(--ink)">Kesa can&rsquo;t tell whether this
     payment went out. Giving up means it is never sent from this payout, and a new payout
-    to this person is no longer refused once this payout has nothing else to finish. It
-    can&rsquo;t be undone.</p>
+    to this person is no longer refused because of it. It can&rsquo;t be undone.</p>
   {seen_line}
   <p class="hint" style="margin:6px 0 0">{_esc(held_mod.GIVEN_UP_RISK)} Check your
     wallet&rsquo;s history first.</p>
@@ -5203,7 +5224,9 @@ def handle_resolve_get(config_path: str | Path, run_id: str, index: str,
         row = held_mod.read_row(path, int(index))
     except held_mod.HeldError as exc:
         return 200, _resolve_notice("Nothing to mark", str(exc), run_id, prefs)
-    if row is None or row.status not in HELD_STATUSES:
+    giving_up = (outcome == held_mod.OUTCOME_GIVEN_UP and row is not None
+                 and held_mod.can_give_up(row.status, row.error))
+    if row is None or (row.status not in HELD_STATUSES and not giving_up):
         now = (row.status or "not sent yet") if row else "not in this run"
         return 200, _resolve_notice("Nothing to mark",
                                     f"Row {int(index)} isn’t held ({now}).",
@@ -5560,7 +5583,7 @@ def render_fix_page(run_id: str, rows: List["held_mod.HeldRow"], *,
     body_rows = "".join(
         f'<tr><td class="num">{int(r.index)}</td><td class="num">{r.amount_sats:,}</td>'
         f'{_addr_cell(r.address, {})}'
-        f'<td class="memo"><span class="why">{_esc(r.error or r.status)}</span></td></tr>'
+        f'<td class="memo"><span class="why">{_esc(r.error or r.status or "not sent")}</span></td></tr>'
         for r in rows)
     table = ('<table class="plan"><thead><tr><th>#</th><th class="r">Amount</th>'
              f'<th>Address</th><th>Why</th></tr></thead><tbody>{body_rows}</tbody></table>')
@@ -5611,7 +5634,7 @@ def _nothing_to_fix(path: Path) -> str:
             r.status, r.error) for r in held_mod.all_rows(path))
     except held_mod.HeldError:
         marked = False
-    return _MARKED_ONLY if marked else "No failed rows in this run."
+    return _MARKED_ONLY if marked else "No failed or unsent rows in this run."
 
 
 def handle_fix_get(config_path: str | Path, run_id: str,
@@ -5692,6 +5715,8 @@ def handle_fix(form: Dict[str, List[str]], config_path: str | Path,
     new_pid = new_payout_id()
     with run_manager.exclusive() as free:
         if not free:
+            # A run in another copy of Kesa (kesa pay, kesa serve) is kept out
+            # by the results file's lock, which move_rows takes, on every system.
             return again("A run or another change is in progress. Try again in a "
                          "moment. Nothing changed.")
         try:

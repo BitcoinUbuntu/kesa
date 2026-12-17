@@ -69,8 +69,9 @@ def _no_drafts(cfg):
 def test_movable_only_for_a_definite_failure():
     assert held_mod.movable("failed", "no route")             # the wallet said failed
     assert held_mod.movable("skipped", "unresolvable address")
+    assert held_mod.movable("", "")                           # never reached (17 Dec 2026)
     assert not held_mod.movable("failed", MARKED)             # a person said so: no,
-    for status in ("paid", "unknown", "sending", "", STATUS_MOVED):  # hash or not
+    for status in ("paid", "unknown", "sending", STATUS_MOVED):  # hash or not
         assert not held_mod.movable(status, "")
 
 

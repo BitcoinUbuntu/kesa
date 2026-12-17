@@ -493,8 +493,9 @@ def test_fix_page_lists_only_definitely_unsent_rows(failed_run):
     status, page = handle_fix_get(cfg, rid, {}, RunManager(synchronous=True))
     assert status == 200 and "<h1>Fix failed rows</h1>" in page
     assert "typo@blinksv" in page and "e@blink.sv" in page
-    for other in ("a@blink.sv", "b@blink.sv", "d@blink.sv", "f@blink.sv"):
-        assert other not in page                 # paid, held, unsent, sending: never moved
+    assert "d@blink.sv" in page                  # never attempted: movable (17 Dec 2026)
+    for other in ("a@blink.sv", "b@blink.sv", "f@blink.sv"):
+        assert other not in page                 # paid, held, sending: never moved
     assert "This run won&rsquo;t pay them." in page
 
 
@@ -620,13 +621,13 @@ def test_double_pay_route_two_tabs_fixing_the_same_rows(failed_run):
     assert status == 200 and "Nothing changed" in page and rp.read_bytes() == after
 
 
-def test_fix_refuses_paid_held_or_unsent_rows_all_or_nothing(failed_run):
+def test_fix_refuses_paid_or_held_rows_all_or_nothing(failed_run):
+    # A never-attempted row is movable since 17 Dec 2026 (a stopped run's rows).
     cfg, _, rp, rid = failed_run
     before = rp.read_bytes()
     for extra in ((1, f"{_PID}-1", "a@blink.sv", 21),      # paid
                   (2, f"{_PID}-2", "b@blink.sv", 22),      # held (unknown)
-                  (6, f"{_PID}-6", "f@blink.sv", 26),      # held (sending)
-                  (4, f"{_PID}-4", "d@blink.sv", 24)):     # never attempted
+                  (6, f"{_PID}-6", "f@blink.sv", 26)):     # held (sending)
         status, page = _fix(cfg, rid, FIX_ROWS + [extra])
         assert status == 200 and "Nothing changed" in page
         assert rp.read_bytes() == before
@@ -703,10 +704,12 @@ def test_report_shows_moved_rows_and_no_fix_once_none_are_left(client):
     rp.write_bytes(_RUN_RESULTS.encode("utf-8"))
     _backdate(rp)
     rid = rp.name[len("kesa-run-"):-len(".results.csv")]
-    url, page = client.post("/fix", _fix_form(rid))
+    # The failed and skipped rows, and the one never attempted (movable since
+    # 17 Dec 2026): then none is left to fix.
+    url, page = client.post("/fix", _fix_form(rid, FIX_ROWS + [(4, f"{_PID}-4", "d@blink.sv", 24)]))
     assert "/build" in url and "typo@blinksv" in page        # the builder, with the rows
     report = client.get(f"/report/{rid}")
-    assert report.count(">Moved</span>") == 2 and "moved to payout p-" in report
+    assert report.count(">Moved</span>") == 3 and "moved to payout p-" in report
     assert "Fix failed rows" not in report
 
 
