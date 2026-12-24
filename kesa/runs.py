@@ -23,8 +23,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .csv_io import (_ID_KEYS, CsvError, ResultRecord, _norm, _pick, load_results,
-                     parse_payouts, sniff_delimiter)
+from .csv_io import (_ID_KEYS, CsvError, NotResultsFile, ResultRecord, _norm, _pick,
+                     load_results, parse_payouts, sniff_delimiter)
 from .models import (HELD_STATUSES, PAYABLE_PRIOR_STATUSES, STATUS_FAILED, STATUS_GIVEN_UP,
                      STATUS_MOVED, STATUS_SKIPPED, TERMINAL_PAID_STATUSES, PayoutRow)
 from . import timefmt
@@ -43,6 +43,12 @@ ID_SCAN_MAX_FILES = 5000
 IDS_ELSEWHERE_MESSAGE = "These rows are already in another run. Open it from Runs."
 IDS_UNREADABLE_MESSAGE = ("A run file couldn't be read ({name} – open in another "
                           "program?). Close it and try again.")
+# A run file that is no longer a results file (csv_io.NotResultsFile). Closing
+# another program won't help, and the people it paid can't be seen.
+RUN_FILE_DAMAGED_MESSAGE = ("Kesa can't read a run file ({name} \u2013 saved from a "
+                            "spreadsheet?), so it can't see who that run paid. Restore it "
+                            "from a backup, or move it out of the runs folder once you "
+                            "know who it paid.")
 RESUME_HINT = "To resume it: kesa pay {path} --confirm."
 
 
@@ -129,12 +135,22 @@ _RECORDS_CACHE_MAX = 10000
 
 
 def read_records(path: Path) -> List[ResultRecord]:
-    """``load_results(path)``'s records, reused while the file is unchanged."""
+    """``load_results(path)``'s records, reused while the file is unchanged.
+
+    For the scans of who other runs paid, so the file must still BE a results
+    file: one saved from a spreadsheet with ``;`` between columns (or with
+    each line as one cell, or as UTF-16), or an empty one, raises
+    ``NotResultsFile``. Read leniently it holds rows with no address or no
+    status, and the scans would see nobody paid and nobody owed there - and
+    let a new payout pay those people again."""
     st = path.stat()
     key = (str(path), st.st_mtime_ns, st.st_size)
     hit = _RECORDS_CACHE.get(key)
     if hit is None:
-        hit = list(load_results(path).values())
+        try:
+            hit = list(load_results(path, must_be_results=True).values())
+        except UnicodeDecodeError:
+            raise NotResultsFile(f"{path.name} is not a Kesa results file.") from None
         if len(_RECORDS_CACHE) >= _RECORDS_CACHE_MAX:
             _RECORDS_CACHE.clear()
         _RECORDS_CACHE[key] = hit
@@ -282,7 +298,8 @@ def find_repeat(config_path: str | Path, csv_text: str,
 
     In priority order, returns a dict with ``kind``:
       * "unreadable" - a run file that can't be read (``label`` is its name):
-        it might be this very payout, so it counts as one;
+        it might be this very payout, so it counts as one. With ``damaged``
+        when it is no longer a results file at all (``read_records``);
       * "unfinished" - a run for exactly this address+amount set that is not
         fully paid (a rebuild here could pay its paid or held rows again).
         Also ``paid``, ``held``, ``unsent`` and ``resume_csv``: the payout CSV
@@ -316,6 +333,7 @@ def find_repeat(config_path: str | Path, csv_text: str,
     overlap = None
     owed = None
     unreadable = None
+    damaged = None
     for path in run_files(config_path, skip=skip, exclude=own,
                           limit=ID_SCAN_MAX_FILES, max_bytes=None):
         try:
@@ -420,13 +438,22 @@ def find_repeat(config_path: str | Path, csv_text: str,
                 overlap = {**base, "kind": "overlap", **got,
                            "moved_to": targets[0] if len(targets) == 1 else "",
                            "given_up_same": also}
+        except NotResultsFile:
+            # No longer a results file: whoever it paid can't be seen.
+            damaged = damaged or path
         except Exception:
             # Can't tell what it holds: fail closed (it might be this payout).
             unreadable = unreadable or path
-    if unreadable is not None:
-        return {"kind": "unreadable", "label": unreadable.name,
-                "run_id": run_id_for(unreadable) or "", "file": unreadable.name}
+    if damaged is not None or unreadable is not None:
+        return _unreadable(damaged or unreadable, damaged=damaged is not None)
     return owed or overlap
+
+
+def _unreadable(path: Path, *, damaged: bool = False) -> Dict[str, object]:
+    """The repeat result for a run file that can't be read (``damaged``: it is
+    no longer a results file, so it never will be)."""
+    return {"kind": "unreadable", "label": path.name, "damaged": damaged,
+            "run_id": run_id_for(path) or "", "file": path.name}
 
 
 _MOVED_TO_RE = re.compile(r"^moved to payout (\S+)")
@@ -517,9 +544,10 @@ def paid_after(config_path: str | Path, own: Path, rows: List[PayoutRow],
                 found = {"kind": "paid_after", "count": len(hit), "who": sorted(hit),
                          "label": sent_at_label(records, path),
                          "run_id": run_id_for(path) or "", "file": path.name}
+        except NotResultsFile:
+            return _unreadable(path, damaged=True)
         except Exception:
-            return {"kind": "unreadable", "label": path.name,
-                    "run_id": run_id_for(path) or "", "file": path.name}
+            return _unreadable(path)
     return found
 
 
@@ -545,7 +573,9 @@ def repeat_words(repeat_of: Dict[str, object], *, cli: bool = False) -> str:
     """The repeat line, one or two whole sentences, for Review and ``kesa pay``
     alike: '2 of these were paid in a run from 19 Nov 2026, 14:35 (UTC+2).'"""
     if repeat_of["kind"] == "unreadable":
-        return IDS_UNREADABLE_MESSAGE.format(name=repeat_of["label"])
+        message = (RUN_FILE_DAMAGED_MESSAGE if repeat_of.get("damaged")
+                   else IDS_UNREADABLE_MESSAGE)
+        return message.format(name=repeat_of["label"])
     if repeat_of["kind"] == "paid_after":
         n = int(repeat_of["count"])
         fix = ("Fix failed rows in the app" if cli

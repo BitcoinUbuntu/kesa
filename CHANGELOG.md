@@ -3,6 +3,26 @@
 All notable changes to Kesa. Versions follow [semantic versioning](https://semver.org/);
 while Kesa is in alpha (0.x), any release may change how things work.
 
+## Unreleased
+
+- **A payee's server is asked at the address it gave, whole.** To get an invoice, Kesa
+  asks the address the payee's server names (its "callback"), with the amount added. Some
+  servers put who is being paid, or a token, in that address after a `?`
+  (`…/cb?user=alice`). Kesa dropped that part and asked `…/cb?amount=…`. Such a payee's row
+  usually failed; a server that answers for a default account when the name is missing
+  could have had Kesa pay that account instead, for the right amount. Kesa now keeps the
+  address as given and adds to it, as the standard (LUD-06) says. An address with nothing
+  after a `?` is asked exactly as before.
+- **A run file changed by a spreadsheet no longer hides its run.** A run's results file in
+  `runs` is how Kesa knows who that run paid. Opened in a spreadsheet and saved with `;`
+  between columns (what Excel writes in many regions), with each line as one cell, or as
+  another kind of text, it no longer read as a results file, and Kesa took it for a run
+  that had paid nobody: a new payout to the same people was sent with no warning, paying
+  again the ones that run had already paid. Review, Send and `kesa pay` now refuse while
+  such a file (or an empty one) is in `runs`, and name it: restore it from a backup, or
+  move it out once you know who it paid. (Resuming such a run was already refused.) For a
+  copy to open in a spreadsheet, use the report's download, never the file in `runs`.
+
 ## 0.1.3 (alpha) – 2026-12-18
 
 - **A run stops when the wallet stops answering.** One payment with an unknown outcome

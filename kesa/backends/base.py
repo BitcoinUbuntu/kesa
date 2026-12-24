@@ -241,6 +241,23 @@ def _public_ips(hostname: Optional[str], timeout: Optional[float] = None) -> lis
     return ips if ips and all(_ip_is_public(ip) for ip in ips) else []
 
 
+def callback_url(callback: str, params: Dict[str, object]) -> str:
+    """The LNURL callback with ``params`` ADDED to its own query (LUD-06:
+    ``<callback><?|&>amount=<milliSatoshi>``), the rest of it left exactly as
+    the payee's server gave it.
+
+    A callback may already carry a query that says who is being paid, or a
+    token (``.../cb?user=alice``). Dropping it asks the server a different
+    question: at best that row fails, at worst the server answers with a
+    default account's invoice for the same amount, and every check passes.
+    A fragment is never sent, so it is left off."""
+    base = callback.partition("#")[0]
+    extra = str(httpx.QueryParams(params))
+    if "?" not in base:
+        return f"{base}?{extra}"
+    return base + ("" if base.endswith(("?", "&")) else "&") + extra
+
+
 def _host_is_public(hostname: Optional[str]) -> bool:
     """True only if the name resolves and EVERY address it resolves to is public."""
     return bool(_public_ips(hostname))
@@ -755,10 +772,11 @@ class PaymentBackend(ABC):
                     and _reusable(res) and lookup_is_fresh(at)):
                 recent[address] = (at, replace(res))
 
-    def _safe_get(self, url: str, max_hops: int = 3, params=None) -> Optional[httpx.Response]:
+    def _safe_get(self, url: str, max_hops: int = 3) -> Optional[httpx.Response]:
         """GET following at most max_hops redirects, refusing non-public hosts.
 
-        `params` is sent on the first request only (a redirect carries its own query).
+        ``url`` is requested exactly as given, its query included (never with
+        httpx's ``params=``, which REPLACES a URL's own query).
         """
         # One deadline (LNURL_DEADLINE) for the whole fetch: every hop, and
         # each hop's name lookup too.
@@ -771,8 +789,7 @@ class PaymentBackend(ABC):
                     return None
                 try:
                     r = self.payee_client.request("GET", url, follow_redirects=False,
-                                                  timeout=10.0,
-                                                  params=params if hop == 0 else None)
+                                                  timeout=10.0)
                 except httpx.HTTPError:
                     return None
                 if r.is_redirect and r.headers.get("location"):
@@ -852,7 +869,7 @@ class PaymentBackend(ABC):
         params = {"amount": amount_sats * 1000}
         if memo and comment_allowed and comment_allowed > 0:
             params["comment"] = memo[:comment_allowed]
-        resp = self._safe_get(callback, params=params)
+        resp = self._safe_get(callback_url(callback, params))
         if resp is None:
             return None, "callback host not allowed / unreachable"
         if resp.status_code != 200:

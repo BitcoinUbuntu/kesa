@@ -111,8 +111,8 @@ def test_invoice_path_success():
     assert res.tx_id == "txINV"
     # resolve GET + callback GET both happened; a comment was attached.
     assert len(c.gets) == 2
-    assert c.gets[1]["params"]["amount"] == 5000
-    assert c.gets[1]["params"]["comment"] == "kesa test"
+    assert c.gets[1]["url"] == "https://lnurl.example.com/cb?amount=5000&comment=kesa+test"
+    assert c.gets[1]["params"] is None      # all of it is in the address itself
     # paid the invoice, not an address
     assert any("lnInvoicePaymentSend" in p["query"] for p in c.posts)
 

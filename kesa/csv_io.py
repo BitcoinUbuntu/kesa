@@ -60,6 +60,13 @@ class CsvError(Exception):
         super().__init__("\n".join(self.problems))
 
 
+class NotResultsFile(CsvError):
+    """A file that should be a results file but isn't one any more: empty, no
+    address, amount or ``status`` column, or a row without a cell for every
+    column (saved from a spreadsheet with ``;`` between columns, or with each
+    line as one cell), or not UTF-8 text."""
+
+
 RESULTS_AS_PAYOUT_MESSAGE = ("This is a results file, not a payout. To resume it, use "
                              "the payout it came from.")
 
@@ -349,10 +356,18 @@ def parse_payouts(text: str) -> List[PayoutRow]:
     return rows
 
 
-def load_results(path: str | Path) -> Dict[str, ResultRecord]:
+def load_results(path: str | Path, *, must_be_results: bool = False
+                 ) -> Dict[str, ResultRecord]:
     """Read an existing results CSV into a dict keyed by row key.
 
     Returns {} if the file does not exist. Used for idempotent resume.
+
+    ``must_be_results``: raise ``NotResultsFile`` when the file is empty, its
+    header has no address, amount or ``status`` column, or a row has fewer or
+    more cells than the header (Kesa writes every column of every row).
+    Without it such a file reads as rows with no address or no status - nobody
+    paid, nobody owed - so a check of who a run paid must ask for it
+    (``runs.read_records``).
     """
     path = Path(path)
     if not path.exists():
@@ -361,11 +376,17 @@ def load_results(path: str | Path) -> Dict[str, ResultRecord]:
     out: Dict[str, ResultRecord] = {}
     with path.open("r", encoding="utf-8-sig", newline="") as fh:
         reader = csv.DictReader(fh)
+        not_results = NotResultsFile(f"{path.name} is not a Kesa results file.")
         if reader.fieldnames is None:
+            if must_be_results:         # Kesa never writes an empty results file
+                raise not_results
             return {}
         header_map = {_norm(h): h for h in reader.fieldnames}
         addr_col = _pick(header_map, _ADDRESS_KEYS)
         amount_col = _pick(header_map, _AMOUNT_KEYS)
+        if must_be_results and not (addr_col and amount_col and (
+                "status" in reader.fieldnames or "Status" in reader.fieldnames)):
+            raise not_results
         memo_col = _pick(header_map, _MEMO_KEYS)
         id_col = _pick(header_map, _ID_KEYS)
         name_col = _pick(header_map, _NAME_KEYS)
@@ -377,6 +398,10 @@ def load_results(path: str | Path) -> Dict[str, ResultRecord]:
             raise CsvError(f"The results file {path.name} couldn't be read as CSV "
                            f"({exc}).")
         for raw in raws:
+            # Fewer cells than the header (a missing status would read as
+            # "never sent") or more: a line a spreadsheet saved as one cell.
+            if must_be_results and (None in raw or any(v is None for v in raw.values())):
+                raise not_results
             address = (raw.get(addr_col) or "").strip() if addr_col else ""
             amount_raw = (raw.get(amount_col) or "").strip() if amount_col else "0"
             if not address and not amount_raw:

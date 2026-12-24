@@ -209,7 +209,7 @@ def test_a_reused_callback_that_fails_is_looked_up_once_afresh(tmp_path):
     real = client.request
 
     def request(method, url, **kwargs):
-        if url.endswith("/cb/stale"):
+        if "/cb/stale?" in url:
             client.gets.append({"url": url})
             return FakeResp(200, {"status": "ERROR", "reason": "expired"})
         return real(method, url, **kwargs)
@@ -217,8 +217,8 @@ def test_a_reused_callback_that_fails_is_looked_up_once_afresh(tmp_path):
     pr, why = be.resolve_to_bolt11("a@x.com", 21)
     assert pr and not why
     assert client.lookups() == ["a@x.com"]
-    assert [g["url"] for g in client.callbacks()] == ["https://x.com/cb/stale",
-                                                      "https://x.com/cb/a"]
+    assert [g["url"] for g in client.callbacks()] == ["https://x.com/cb/stale?amount=21000",
+                                                      "https://x.com/cb/a?amount=21000"]
 
 
 def test_a_check_of_a_paid_payout_keeps_nothing(tmp_path, monkeypatch):
@@ -254,7 +254,7 @@ def test_another_spelling_of_an_address_is_not_reused(tmp_path, monkeypatch):
     _check(tmp_path, _payout("Alice@x.com"), client, monkeypatch, store)
     _send(tmp_path, _payout("alice@x.com"), client, store)
     assert client.lookups() == ["Alice@x.com", "alice@x.com"]
-    assert client.callbacks()[0]["url"] == "https://x.com/cb/alice"
+    assert client.callbacks()[0]["url"] == "https://x.com/cb/alice?amount=21000"
 
 
 def test_a_case_twin_in_one_check_is_not_kept(tmp_path, monkeypatch):
@@ -276,7 +276,7 @@ def test_nothing_about_a_lookup_is_taken_from_the_form(tmp_path):
             "checked": "{}"}
     _send(tmp_path, csv_text, client, CheckedLookups(), extra=evil)
     assert client.lookups() == ["a@x.com"]
-    assert [g["url"] for g in client.callbacks()] == ["https://x.com/cb/a"]
+    assert [g["url"] for g in client.callbacks()] == ["https://x.com/cb/a?amount=21000"]
     assert not any("evil" in g["url"] for g in client.gets)
 
 

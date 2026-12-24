@@ -651,7 +651,7 @@ class TokenClient(FakeClient):
                                  callback=f"https://lnurl.example.com/cb/{self.n}")
             return super().request(method, url, **kwargs)
         self.gets.append({"url": url, "params": kwargs.get("params")})
-        token = url.rsplit("/", 1)[1]
+        token = url.split("?", 1)[0].rsplit("/", 1)[1]
         if token in self.used or token != str(self.n):
             return FakeResp(200, {"status": "ERROR", "reason": "expired"})
         self.used.add(token)

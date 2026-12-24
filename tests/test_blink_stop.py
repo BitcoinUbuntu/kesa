@@ -76,7 +76,8 @@ class Payees:
         self._n = 0
 
     def request(self, method, url, **kw):
-        user = url.rstrip("/").rsplit("/", 1)[-1]
+        # The callback is asked with its query in the address (?amount=...).
+        user = url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
         if ".well-known/lnurlp" in url:
             self.lookups.append(user)
             return _Resp(200, {"tag": "payRequest",
