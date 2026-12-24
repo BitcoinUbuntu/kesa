@@ -9,7 +9,7 @@ runs on your computer.
 
 *Kesa* is from Igbo *késà*, "to share out widely". Say it KEH-sa.
 
-> **Early alpha (v0.1.3): use with caution.** Kesa moves real money, and a Lightning
+> **Early alpha (v0.1.4): use with caution.** Kesa moves real money, and a Lightning
 > payment can't be reversed. Start with small amounts and check your wallet after each
 > run. Kesa is provided "as is", without warranty of any kind, under the
 > [MIT licence](https://github.com/BitcoinUbuntu/kesa/blob/main/LICENSE): you use it at your own risk.
@@ -114,7 +114,7 @@ You can check the download first: compare its SHA-256 with `SHA256SUMS.txt` on t
 release.
 
 ```powershell
-Get-FileHash .\Kesa-0.1.3-setup.exe -Algorithm SHA256
+Get-FileHash .\Kesa-0.1.4-setup.exe -Algorithm SHA256
 ```
 
 Kesa opens in its own window. It needs Microsoft Edge WebView2, which Windows 10 and 11
@@ -125,8 +125,9 @@ already include.
 - Closing the window while a payout is sending doesn't stop it: Kesa asks, then closes by
   itself when the run has finished.
 - The command line comes with it (see the reference below), and shares the app's payment
-  records, so the never-pay-twice checks cover both. Open a **new** terminal after
-  installing so `kesa` is on your PATH.
+  records, so the never-pay-twice checks cover both (unless you run it in a folder that
+  has its own `kesa.toml`: that folder then keeps its own records). Open a **new**
+  terminal after installing so `kesa` is on your PATH.
 - The licences of the software the app bundles (Python and its libraries) are in
   `THIRD-PARTY-NOTICES.txt` in the install folder.
 - To build the app yourself, see [docs/building.md](https://github.com/BitcoinUbuntu/kesa/blob/main/docs/building.md).
@@ -170,6 +171,22 @@ sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1
 
 and make the virtual environment with `python3 -m venv --system-site-packages kesa-env`.
 The window is tested on Windows 11, macOS 11 (Intel) and Linux Mint 22.
+
+### Updating
+
+Kesa never checks for updates by itself, so a fix only reaches you when you install it.
+
+- **Where new versions are:** the
+  [Releases page](https://github.com/BitcoinUbuntu/kesa/releases); what each one changed
+  is in the [changelog](https://github.com/BitcoinUbuntu/kesa/blob/main/CHANGELOG.md).
+  A release that fixes a money or key bug says so at the top of its notes: install it
+  before your next payout. To be told of new ones, on the repository page choose
+  **Watch → Custom → Releases**.
+- **Which version you have:** top right in the app, or `kesa --version`.
+- **Windows app:** close Kesa, then download and run the new installer. It replaces the
+  program and keeps your settings, key and payment records.
+- **pip:** `pip install --upgrade kesa` (or `"kesa[app]"`) in the same virtual
+  environment.
 
 ## Quick start
 
@@ -332,7 +349,12 @@ the file.
 | `nwc_relay` | | NWC: the relay's name, shown in the app (the connection itself comes only from the key file) |
 
 The environment variables are for `kesa pay`; the app reads the file only, except
-`KESA_KEY_FILE`, which every command and the app follow.
+`KESA_KEY_FILE`, which every command and the app follow. A few more, for troubleshooting,
+are read by the app too. They change how long Kesa waits and how often it tries again,
+never what is paid: `KESA_SEND_TIMEOUT`, `KESA_MAX_RETRIES`, `KESA_RETRY_BACKOFF`,
+`KESA_RECONCILE` (`0`: don't look in Blink's history for a payment that got no answer;
+it is held), `KESA_RECONCILE_DELAY` and `KESA_RECONCILE_PAGES` for Blink;
+`KESA_NWC_PAY_TIMEOUT` and `KESA_NWC_LOOKUP_DELAY` for NWC.
 
 ## Your Blink API key: scopes and limits
 
@@ -428,7 +450,9 @@ set. Using it considerately is up to you.
   payment). With NWC a payment counts as paid only with the wallet's proof (the preimage
   of the invoice), and each one is requested once, never again by itself.
 - **Recorded before sending.** A row is marked in the results file before its money
-  moves, so a crash mid-send leaves a held row, never a silent resend.
+  moves, so a crash mid-send leaves a held row, never a silent resend. Those files (in
+  `runs`) are how Kesa knows who was paid: don't edit, move or delete them, and don't
+  open them with a spreadsheet. For a copy, use the report's download.
 - **Awake while sending.** While a payout sends, Kesa asks the computer not to sleep, so
   a long run isn't cut off mid-payment. The screen may still turn off.
 - **Your key stays encrypted.** A Blink key is only ever sent to Blink's own API. An NWC

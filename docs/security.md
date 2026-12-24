@@ -25,7 +25,9 @@ what it does to protect you, and what it can't. To report a vulnerability, see
   connection), the row is held: Kesa never sends it again by itself. You check your
   wallet and say what happened, or Kesa asks your wallet about that exact payment. A resumed
   payout skips rows already paid or held. The app and the command line share these
-  files, and a lock stops two runs of the same payout at once.
+  files when they use the same settings file, and a lock stops two runs of the same
+  payout at once. The files are that record: don't edit, move or delete them, and don't
+  open them with a spreadsheet (for a copy, use the report's download).
 
 ## Your data
 
@@ -35,7 +37,9 @@ on your computer. The only network calls are to your wallet (Blink's API, or for
 relay your connection string names: your balance and your payments) and to each recipient's
 Lightning address server (to get an invoice; it learns the amount and, if it accepts one, the
 memo). An NWC relay sees when requests pass between Kesa and your wallet, but not what they
-say.
+say. Those are Kesa's own calls. The Windows desktop app shows its pages in Microsoft Edge
+WebView2, a part of Windows that may contact Microsoft by itself; `kesa serve` in your own
+browser doesn't use it.
 
 ## Your API key
 
@@ -51,8 +55,8 @@ say.
   at once. A
   wrong password stops each of these before any connection to the wallet is made.
 - **Never read from anywhere else.** Kesa does not read a key from its settings file
-  (`kesa.toml`) or from an environment variable. A settings file that contains one is
-  refused, so a key left in plain text gets noticed.
+  (`kesa.toml`) or from an environment variable. A settings file with an `api_key` line
+  is refused, so a key left in plain text gets noticed.
 - **Only ever sent to Blink.** Kesa sends the key only to `https://api.blink.sv`. A
   settings file that points somewhere else is refused.
 - **The key file is yours only.** It is written with owner-only permissions (on Windows,
@@ -78,8 +82,8 @@ say.
   nothing sent).
 - **Stored like a Blink key.** Encrypted under your password in `kesa.key.enc` (the file
   says which wallet it is for, inside the encryption), never read from `kesa.toml` or the
-  environment. A settings file holding one is refused, and an NWC send refuses while an
-  environment variable holds one.
+  environment. A settings file holding a connection string is refused, and an NWC send
+  refuses while an environment variable holds one.
 - **It never leaves your computer.** Kesa signs each request (BIP-340) and encrypts it
   for your wallet (NIP-44 v2; the older NIP-04 only when the wallet's own signed
   announcement offers nothing newer, or the wallet itself answers that it can't read
@@ -139,9 +143,9 @@ from the network.
 
 - **Only you can use it.** Any program or user on the same computer can reach
   `127.0.0.1`, so each launch makes a secret: the desktop app opens with it, and `kesa
-  serve` prints a link that carries it. Your first visit swaps it for a cookie no page
-  script can read and no other site can send. Without it, every page and action is
-  refused.
+  serve` prints a link that carries it. A visit with the link sets a cookie no page
+  script can read and no other site can send; the link works until the app is closed.
+  Without the secret, every page and action is refused.
 - **Password guessing is slow and capped.** One attempt at a time, a pause after each
   wrong password, and after 10 wrong in a row the app refuses until it is restarted.
 - **Every change needs a secret token.** Each page carries a random token that every
@@ -173,15 +177,16 @@ anyone can run one, so Kesa treats them as hostile:
 - **Public servers only, over https.** Kesa connects only to a public address, and to the
   very address it checked, so a server can't steer it into your own network. Plain http
   is refused on every hop.
-- **Small, quick answers only.** No compression, at most 512 KB, at most 20 seconds for
-  each answer, redirects, name lookups and connecting included (at most 4 of a server's
-  addresses are tried). An
-  odd answer fails that one payment, never the payout.
+- **Small, quick answers only.** At most 512 KB (counted after unpacking a compressed
+  answer), at most 20 seconds for each answer, redirects, name lookups and connecting
+  included (at most 4 of a server's addresses are tried). An odd answer fails that one
+  payment.
 - **Their text is cleaned.** Error messages from a server or a relay are stripped of
   control characters and of anything that can't be written as text, and shortened, before
   they reach the results file, the app or the terminal.
 - **Files you're sent are checked.** Hidden characters, look-alike letters in addresses,
-  and cells a spreadsheet would run as a formula are refused when a CSV is opened.
+  and names, memos or ids a spreadsheet would run as a formula are refused when a CSV is
+  opened.
 
 Nothing in the environment steers Kesa's connections either: proxy settings, certificate
 overrides and TLS key logging are all ignored.

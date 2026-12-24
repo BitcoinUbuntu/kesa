@@ -24,8 +24,8 @@ API key, NWC connection string, wallet ID or payment data in a report.
 Anything that could lead to:
 
 - money sent without the user's confirmation, or a payment sent twice;
-- the API key or the password leaking (to a log, a file, the screen or the network), or
-  the key being sent anywhere but the wallet's own API;
+- the API key, the NWC connection string or the password leaking (to a log, a file, the
+  screen or the network), or a key being sent anywhere but the wallet's own API;
 - another website or another program on the computer acting on the local app (`kesa
   serve` or the desktop app);
 - a crafted CSV file running code or changing what is paid.

@@ -3,7 +3,7 @@
 All notable changes to Kesa. Versions follow [semantic versioning](https://semver.org/);
 while Kesa is in alpha (0.x), any release may change how things work.
 
-## Unreleased
+## 0.1.4 (alpha) – 2026-12-24
 
 - **A payee's server is asked at the address it gave, whole.** To get an invoice, Kesa
   asks the address the payee's server names (its "callback"), with the amount added. Some
